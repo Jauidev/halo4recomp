@@ -115,6 +115,7 @@ struct RuntimeShader;  // shader_translator.h
 struct NativePreparedShaderSpirv {
   bool ok = false;
   std::vector<uint32_t> early, late, memexport_compute;
+  bool memexport_compute_textures = false;  // Xcompiler (Halo 4): memexport_compute samples textures
   uint32_t color_output_mask = 0, watchdog_loops = 0, upload_constant_bytes = 0;
   uint32_t ubo_rewritten_shaders = 0;
   uint64_t legacy_mul_rewrites = 0, ubo_rewritten_loads = 0;
@@ -348,6 +349,8 @@ class NativeGraphicsSystem final : public system::IGraphicsSystem {
     // instead of drawing (RecordMemExportCompute).
     VkShaderModule memexport_compute_module = VK_NULL_HANDLE;
     VkPipeline memexport_compute_pipeline = VK_NULL_HANDLE;
+    // Xcompiler (Halo 4): the compute module samples textures (set 0 bound at the dispatch).
+    bool memexport_compute_textures = false;
   };
 
   struct ProducerShaderMetadata {
@@ -2692,11 +2695,26 @@ class NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::array<PatchRecordsMemo, 8> patch_records_memo_;
   void SyncMemExportRegions(VkCommandBuffer command_buffer);
   void FlushMemExportBarrier(VkCommandBuffer command_buffer);
-  // Memory export through compute (xnative_memexport_compute): the layout (push constants only),
-  // vkCmdDispatchBase, and the push constants of the last BindCommonDrawState.
+  // Memory export through compute (xnative_memexport_compute): the layout (push constants, and
+  // the merged texture set 0 when memexport_compute_textures_), vkCmdDispatchBase, and the push
+  // constants of the last BindCommonDrawState.
   VkPipelineLayout memexport_compute_layout_ = VK_NULL_HANDLE;
   PFN_vkCmdDispatchBase memexport_dispatch_base_ = nullptr;
   bool memexport_compute_enabled_ = false;
+  // Xcompiler (Halo 4, 2026-12-08): memory-export shaders that sample textures (14 of Halo 4's 29,
+  // the particle updates) run as compute too. Set when the compute layout has the merged texture
+  // set (its set layout declares the compute stage: MemExportComputeWanted) and the device has
+  // shaderSampledImageArrayNonUniformIndexing (native_spirv_memexport_compute.h). Otherwise such a
+  // shader stays a draw. Before, the layout had no sets: Turnip (Adreno 660, community crash in
+  // tu_shader_create) read layout->set[0] past them, and the Mali sampled undefined descriptors;
+  // keeping them as draws on Adreno (rend83) cost the Adreno 610 ~100 ms a frame in the menu.
+  bool memexport_compute_textures_ = false;
+  // The texture set the pending batch's dispatch binds (one batch, one set: a set change records
+  // the pending dispatch first), and whether the open run has waited for the graphics and
+  // transfer writes its textures may come from (one barrier per run, before its first dispatch
+  // that samples).
+  VkDescriptorSet memexport_batch_texture_set_ = VK_NULL_HANDLE;
+  bool memexport_chain_textures_synced_ = false;
   // xnative_memexport_batch: a run of memory-export dispatches with nothing else recorded between
   // them shares one barrier before it and one after it (CloseMemExportChain), plus a compute
   // barrier between two that may touch the same memory. memexport_draw_*: the guest ranges the
@@ -2725,6 +2743,10 @@ class NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::vector<MemExportComputeRecord> memexport_batch_;
   void FlushMemExportBatch(VkCommandBuffer command_buffer);
   bool CreateMemExportComputeObjects();
+  // Xcompiler (Halo 4): whether memory export runs through compute on this device (the
+  // xnative_memexport_compute mode, vertex shader stores, Adreno), known before the descriptor
+  // layouts are made: the merged texture set declares the compute stage only then.
+  bool MemExportComputeWanted() const;
   bool RecordMemExportCompute(VkCommandBuffer command_buffer, const NativeCommand& command,
                               const NativeRenderingTarget& target, NativeFrameResources& resources);
   std::mutex cpu_read_textures_mutex_;

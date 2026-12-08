@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The icon for Android 13's themed icons (one colour, only the alpha counts): the planet and the
+     ring of games/halo4/LAUNCHER/ICONO.svg, with the sun as a gap over the horizon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M22.95,64.74 A32,10 -14 1,1 85.05,49.26 A32,10 -14 1,1 22.95,64.74 Z M27.32,63.65 A27.5,6.4 -14 1,0 80.68,50.35 A27.5,6.4 -14 1,0 27.32,63.65 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M-4,120 A58,58 0 1,0 112,120 A58,58 0 1,0 -4,120 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.55" android:pathData="M49,59.5 A5,5 0 1,0 59,59.5 A5,5 0 1,0 49,59.5 Z" />
+</vector>

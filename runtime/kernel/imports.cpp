@@ -2003,9 +2003,51 @@ uint32_t KeReleaseSemaphore(XKSEMAPHORE* semaphore, uint32_t increment, uint32_t
     return previousCount;
 }
 
-void XAudioGetVoiceCategoryVolume()
+// Xcompiler (Halo 4, 2026-12-08): the dashboard's volume for a voice category, written through
+// the pointer. The old stub (void, no arguments) never wrote it: XAudio2 (sub_830CCF58) calls it
+// with category 1 every time it runs and reads the float back from its stack, so the volume was
+// whatever the stack held, and each time that garbage changed it was set on every voice of the
+// category (wrong volume, jumps, clicks). Xenia's answer: full volume.
+uint32_t XAudioGetVoiceCategoryVolume(uint32_t category, be<float>* volume)
 {
-    LOG_UTILITY("!!! STUB !!!");
+    if (volume != nullptr)
+        *volume = 1.0f;
+    return 0;
+}
+
+// Xcompiler (Halo 4, 2026-12-08): the system ducker's settings. The title reads each one as a
+// float returned in f1 (sub_830C0BE0 duck the mix with them, sub_830BCF40 hands the level to the
+// game); the generated stubs set only r3 and left f1 holding whatever float came before. Neutral
+// values, as a console with no chat ducking: the threshold above any level (never ducks), level 1
+// (the ducked gain is 1 / level), no hold, and nonzero attack and release (they divide the ramp).
+float XAudioGetDuckerLevel()
+{
+    return 1.0f;
+}
+
+float XAudioGetDuckerThreshold()
+{
+    return 1.0e30f;
+}
+
+float XAudioGetDuckerHoldTime()
+{
+    return 0.0f;
+}
+
+float XAudioGetDuckerAttackTime()
+{
+    return 1.0f;
+}
+
+float XAudioGetDuckerReleaseTime()
+{
+    return 1.0f;
+}
+
+uint32_t XAudioEnableDucker(uint32_t enable)
+{
+    return 0;
 }
 
 uint32_t XAudioGetVoiceCategoryVolumeChangeMask(uint32_t Driver, be<uint32_t>* Mask)
@@ -2253,6 +2295,12 @@ GUEST_FUNCTION_HOOK(__imp__KfLowerIrql, KfLowerIrql);
 GUEST_FUNCTION_HOOK(__imp__KeReleaseSemaphore, KeReleaseSemaphore);
 GUEST_FUNCTION_HOOK(__imp__XAudioGetVoiceCategoryVolume, XAudioGetVoiceCategoryVolume);
 GUEST_FUNCTION_HOOK(__imp__XAudioGetVoiceCategoryVolumeChangeMask, XAudioGetVoiceCategoryVolumeChangeMask);
+GUEST_FUNCTION_HOOK(__imp__XAudioGetDuckerLevel, XAudioGetDuckerLevel);
+GUEST_FUNCTION_HOOK(__imp__XAudioGetDuckerThreshold, XAudioGetDuckerThreshold);
+GUEST_FUNCTION_HOOK(__imp__XAudioGetDuckerHoldTime, XAudioGetDuckerHoldTime);
+GUEST_FUNCTION_HOOK(__imp__XAudioGetDuckerAttackTime, XAudioGetDuckerAttackTime);
+GUEST_FUNCTION_HOOK(__imp__XAudioGetDuckerReleaseTime, XAudioGetDuckerReleaseTime);
+GUEST_FUNCTION_HOOK(__imp__XAudioEnableDucker, XAudioEnableDucker);
 GUEST_FUNCTION_HOOK(__imp__KeResumeThread, KeResumeThread);
 GUEST_FUNCTION_HOOK(__imp__KeInitializeSemaphore, KeInitializeSemaphore);
 GUEST_FUNCTION_HOOK(__imp__XAudioRegisterRenderDriverClient, XAudioRegisterRenderDriverClient);

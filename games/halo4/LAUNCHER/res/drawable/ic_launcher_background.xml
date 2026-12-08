@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The icon's background layer: the sky of games/halo4/LAUNCHER/ICONO.svg, shape by shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0 H108 V108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="66" android:gradientRadius="80">
+                <item android:offset="0" android:color="#FF1D2E52" />
+                <item android:offset="0.45" android:color="#FF0C1530" />
+                <item android:offset="1" android:color="#FF03050C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.9" android:pathData="M29.5,26 A0.5,0.5 0 1,0 30.5,26 A0.5,0.5 0 1,0 29.5,26 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.6" android:pathData="M40.65,19 A0.35,0.35 0 1,0 41.35,19 A0.35,0.35 0 1,0 40.65,19 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.8" android:pathData="M65.55,24 A0.45,0.45 0 1,0 66.45,24 A0.45,0.45 0 1,0 65.55,24 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.6" android:pathData="M77.65,33 A0.35,0.35 0 1,0 78.35,33 A0.35,0.35 0 1,0 77.65,33 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.5" android:pathData="M23.7,38 A0.3,0.3 0 1,0 24.3,38 A0.3,0.3 0 1,0 23.7,38 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.7" android:pathData="M86.6,38 A0.4,0.4 0 1,0 87.4,38 A0.4,0.4 0 1,0 86.6,38 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.5" android:pathData="M49.7,31 A0.3,0.3 0 1,0 50.3,31 A0.3,0.3 0 1,0 49.7,31 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.45" android:pathData="M58.75,37 A0.25,0.25 0 1,0 59.25,37 A0.25,0.25 0 1,0 58.75,37 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.4" android:pathData="M35.75,35 A0.25,0.25 0 1,0 36.25,35 A0.25,0.25 0 1,0 35.75,35 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.5" android:pathData="M71.7,17 A0.3,0.3 0 1,0 72.3,17 A0.3,0.3 0 1,0 71.7,17 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.4" android:pathData="M89.7,26 A0.3,0.3 0 1,0 90.3,26 A0.3,0.3 0 1,0 89.7,26 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.4" android:pathData="M17.7,28 A0.3,0.3 0 1,0 18.3,28 A0.3,0.3 0 1,0 17.7,28 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.35" android:pathData="M45.8,42 A0.2,0.2 0 1,0 46.2,42 A0.2,0.2 0 1,0 45.8,42 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.35" android:pathData="M27.75,47 A0.25,0.25 0 1,0 28.25,47 A0.25,0.25 0 1,0 27.75,47 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.5" android:pathData="M56.7,14 A0.3,0.3 0 1,0 57.3,14 A0.3,0.3 0 1,0 56.7,14 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.95" android:pathData="M33,24.8 L33.48,26.52 L35.2,27 L33.48,27.48 L33,29.2 L32.52,27.48 L30.8,27 L32.52,26.52 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.8" android:pathData="M74,28.4 L74.35,29.65 L75.6,30 L74.35,30.35 L74,31.6 L73.65,30.35 L72.4,30 L73.65,29.65 Z" />
+</vector>

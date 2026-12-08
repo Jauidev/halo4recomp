@@ -80,6 +80,7 @@ namespace
         Big,    // big cores except the fastest and the render core
         Little, // little/efficiency cores (Cortex-A510)
         Other,  // any core except the fastest
+        System, // Android's audio callback thread: every big core, at the priority Android gave it
     };
 
     // Runtime threads that do heavy per-frame work. Matched as substrings of the names.
@@ -156,6 +157,14 @@ namespace
     Role RoleForName(const std::string& name, int tid)
     {
         const char layout = g_layoutMode.load(std::memory_order_relaxed);
+        // Xcompiler (Halo 4, 2026-12-08): the thread AAudio calls apu/output.cpp's DataCallback
+        // on (AudioTrack's, or AAudio_N on the MMAP path). Android starts it at audio priority
+        // (nice -16, or SCHED_FIFO); matching no name it was Role::Other: every sweep set it to
+        // nice 0 and, in layouts E and F, moved it to the little cores among the urgent threads
+        // there. Late, it misses the device's 21 ms period and AudioFlinger plays a gap: clicks
+        // the ring's own counter (short device pulls) cannot see.
+        if (name == "AudioTrack" || name.rfind("AAudio", 0) == 0)
+            return Role::System;
         if (name == "xport-main")
             return Role::Main; // layout mode D moves it in PlacementThread, it stays the main thread
         if (name == "XpRenderThread")
@@ -187,6 +196,16 @@ namespace
             return Role::Big;
         if (name == "AK::EventManager")
             return Role::Audio;
+        // Xcompiler (Halo 4, 2026-12-08, "el problema es que estuvo en hilos lentos"): Wwise's other
+        // two threads matched no name and were Role::Other, in layout E the little cores at nice 0.
+        // AK::IOThread reads the streamed sounds (music, dialogue, ambience) a few buffers ahead
+        // of the mixer: late, a stream runs dry (gaps, clicks) or starts late. With the mixer.
+        // AK::BankManager loads the sound banks a sound needs before it can play: big cores, below
+        // the mixer and the recorder (its loads come in bursts).
+        if (name == "AK::IOThread")
+            return Role::Audio;
+        if (name == "AK::BankManager")
+            return Role::Big;
         // Xcompiler (Halo 4, 2026-11-29): the renderer's capture thread (xnative_capture_thread),
         // ~0.4 of a core taken off RENDER's: on cores 4-5 below the recorder (big cores 4-7 ran at
         // 2.3 of 4 busy: RENDER 0.96 alone on 6, recorder 0.75 on 4-5, worker and MAIN_THREAD 0.6
@@ -287,6 +306,7 @@ namespace
         case Role::CaptureUrgent: return "big cores, at the recorder's priority";
         case Role::Big: return "big cores";
         case Role::Little: return "little cores (Cortex-A510)";
+        case Role::System: return "every big core, at Android's audio priority";
         default: return "any core but the fastest";
         }
     }
@@ -437,7 +457,11 @@ namespace
         case Role::Worker: return &layout.allBig;
         // The sound stays on the big cores in layout E too: on the little cores (rend39,
         // 2026-11-29) it came out wrong at once, the mixer at nice -12 above everything there.
-        case Role::Audio:
+        // Xcompiler (Halo 4, 2026-12-08, for the community's phones): with two big cores (the
+        // mid range's 2+6, MediaTek and Snapdragon alike) `big` keeps one core, and
+        // the render thread, the recorder and its driver are there too (renderOnly = big below
+        // three). There the sound gets every big core, the prime one included.
+        case Role::Audio: return CPU_COUNT(&layout.big) >= 2 ? &layout.big : &layout.allBig;
         case Role::Recorder:
         case Role::CaptureUrgent:
         case Role::Big: return &layout.big;
@@ -468,12 +492,25 @@ namespace
         case Role::Big: prio = -6; break;
         case Role::Other: prio = 0; break;
         case Role::Little: prio = 4; break;
+        case Role::System: return; // Android's priority stays
         }
         setpriority(PRIO_PROCESS, tid, prio);
     }
 
     void Apply(int tid, Role role)
     {
+        if (role == Role::System)
+        {
+            // Android's priority stays. Only the mask is set: a thread starts with its creator's,
+            // and the stream is opened from pinned threads (the main thread, the sound thread when
+            // it reopens it), so the callback thread would share their cores. Every big core, the
+            // prime one included, never the little ones (2026-12-08: rend80-81 gave it every core,
+            // the little ones too).
+            const Layout& layout = GetLayout();
+            if (layout.enabled && CPU_COUNT(&layout.allBig) > 0)
+                sched_setaffinity(tid, sizeof(cpu_set_t), &layout.allBig);
+            return;
+        }
         if (GetLayout().enabled)
         {
             sched_setaffinity(tid, sizeof(cpu_set_t), MaskFor(role));
@@ -840,7 +877,7 @@ namespace
     {
         return role == Role::Render || role == Role::Worker || role == Role::Recorder || role == Role::Audio ||
             role == Role::PrimeShared || role == Role::RecorderPrime || role == Role::RecorderDriver ||
-            role == Role::LittleUrgent || role == Role::CaptureUrgent;
+            role == Role::LittleUrgent || role == Role::CaptureUrgent || role == Role::System;
     }
 
     // Test switch next to affinity_mode: files/adpf_mode starting with 'A' opens the performance
@@ -927,6 +964,8 @@ namespace
                 if (thread.role == Role::Main)
                     thread.role = Role::Other;
                 Apply(thread.tid, thread.role);
+                if (thread.role == Role::System)
+                    LOGFN("affinity: thread {} '{}' {}", tid, name, PlacementName(thread.role));
             }
             else if (existing->name != name && IsBurstRename(existing->name) && IsBurstRename(name))
             {

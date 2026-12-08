@@ -3,26 +3,103 @@
 #include <stdafx.h>
 #include <kernel/function.h>
 
-static uint32_t Unimplemented_NetDll_getpeername()
+static uint32_t Unimplemented_XamTaskShouldExit()
 {
     LOG_UTILITY("not implemented");
     return 0;
 }
-GUEST_FUNCTION_HOOK(__imp__NetDll_getpeername, Unimplemented_NetDll_getpeername);
+GUEST_FUNCTION_HOOK(__imp__XamTaskShouldExit, Unimplemented_XamTaskShouldExit);
 
-static uint32_t Unimplemented_NetDll_getsockname()
+static uint32_t Unimplemented_XamTaskCloseHandle()
 {
     LOG_UTILITY("not implemented");
     return 0;
 }
-GUEST_FUNCTION_HOOK(__imp__NetDll_getsockname, Unimplemented_NetDll_getsockname);
+GUEST_FUNCTION_HOOK(__imp__XamTaskCloseHandle, Unimplemented_XamTaskCloseHandle);
 
-static uint32_t Unimplemented_NetDll_getsockopt()
+static uint32_t Unimplemented_XamTaskSchedule()
 {
     LOG_UTILITY("not implemented");
     return 0;
 }
-GUEST_FUNCTION_HOOK(__imp__NetDll_getsockopt, Unimplemented_NetDll_getsockopt);
+GUEST_FUNCTION_HOOK(__imp__XamTaskSchedule, Unimplemented_XamTaskSchedule);
+
+static uint32_t Unimplemented_XamVoiceSubmitPacket()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamVoiceSubmitPacket, Unimplemented_XamVoiceSubmitPacket);
+
+static uint32_t Unimplemented_XMsgCancelIORequest()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XMsgCancelIORequest, Unimplemented_XMsgCancelIORequest);
+
+static uint32_t Unimplemented_XamVoiceClose()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamVoiceClose, Unimplemented_XamVoiceClose);
+
+static uint32_t Unimplemented_XamVoiceHeadsetPresent()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamVoiceHeadsetPresent, Unimplemented_XamVoiceHeadsetPresent);
+
+static uint32_t Unimplemented_XamSessionCreateHandle()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamSessionCreateHandle, Unimplemented_XamSessionCreateHandle);
+
+static uint32_t Unimplemented_XamSessionRefObjByHandle()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamSessionRefObjByHandle, Unimplemented_XamSessionRefObjByHandle);
+
+static uint32_t Unimplemented_XNetLogonGetTitleID()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XNetLogonGetTitleID, Unimplemented_XNetLogonGetTitleID);
+
+static uint32_t Unimplemented_XNetLogonGetMachineID()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XNetLogonGetMachineID, Unimplemented_XNetLogonGetMachineID);
+
+static uint32_t Unimplemented_NetDll_WSAGetLastError()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__NetDll_WSAGetLastError, Unimplemented_NetDll_WSAGetLastError);
+
+static uint32_t Unimplemented_NetDll_sendto()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__NetDll_sendto, Unimplemented_NetDll_sendto);
+
+static uint32_t Unimplemented_NetDll_recvfrom()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__NetDll_recvfrom, Unimplemented_NetDll_recvfrom);
 
 static uint32_t Unimplemented_NetDll_ioctlsocket()
 {
@@ -157,27 +234,6 @@ static uint32_t Unimplemented_NetDll_XNetCleanup()
 }
 GUEST_FUNCTION_HOOK(__imp__NetDll_XNetCleanup, Unimplemented_NetDll_XNetCleanup);
 
-static uint32_t Unimplemented_XCustomRegisterDynamicActions()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XCustomRegisterDynamicActions, Unimplemented_XCustomRegisterDynamicActions);
-
-static uint32_t Unimplemented_XCustomUnregisterDynamicActions()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XCustomUnregisterDynamicActions, Unimplemented_XCustomUnregisterDynamicActions);
-
-static uint32_t Unimplemented_XamLoaderSetLaunchData()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamLoaderSetLaunchData, Unimplemented_XamLoaderSetLaunchData);
-
 static uint32_t Unimplemented_XCustomGetCurrentGamercard()
 {
     LOG_UTILITY("not implemented");
@@ -212,6 +268,174 @@ static uint32_t Unimplemented_XCustomSetDynamicActions()
     return 0;
 }
 GUEST_FUNCTION_HOOK(__imp__XCustomSetDynamicActions, Unimplemented_XCustomSetDynamicActions);
+
+static uint32_t Unimplemented_XCustomRegisterDynamicActions()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XCustomRegisterDynamicActions, Unimplemented_XCustomRegisterDynamicActions);
+
+static uint32_t Unimplemented_XCustomUnregisterDynamicActions()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XCustomUnregisterDynamicActions, Unimplemented_XCustomUnregisterDynamicActions);
+
+static uint32_t Unimplemented_XamShowCustomMessageComposeUI()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamShowCustomMessageComposeUI, Unimplemented_XamShowCustomMessageComposeUI);
+
+static uint32_t Unimplemented_XamShowMarketplaceDownloadItemsUI()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamShowMarketplaceDownloadItemsUI, Unimplemented_XamShowMarketplaceDownloadItemsUI);
+
+static uint32_t Unimplemented_XamShowFriendsUI()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamShowFriendsUI, Unimplemented_XamShowFriendsUI);
+
+static uint32_t Unimplemented_XamShowKeyboardUI()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamShowKeyboardUI, Unimplemented_XamShowKeyboardUI);
+
+static uint32_t Unimplemented_XamShowGamerCardUIForXUID()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamShowGamerCardUIForXUID, Unimplemented_XamShowGamerCardUIForXUID);
+
+static uint32_t Unimplemented_XamShowPlayerReviewUI()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamShowPlayerReviewUI, Unimplemented_XamShowPlayerReviewUI);
+
+static uint32_t Unimplemented_XamShowMarketplaceUI()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamShowMarketplaceUI, Unimplemented_XamShowMarketplaceUI);
+
+static uint32_t Unimplemented_XamShowMessageComposeUI()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamShowMessageComposeUI, Unimplemented_XamShowMessageComposeUI);
+
+static uint32_t Unimplemented_XamShowFriendRequestUI()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamShowFriendRequestUI, Unimplemented_XamShowFriendRequestUI);
+
+static uint32_t Unimplemented_XamUserAreUsersFriends()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamUserAreUsersFriends, Unimplemented_XamUserAreUsersFriends);
+
+static uint32_t Unimplemented_KeSetCurrentStackPointers()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__KeSetCurrentStackPointers, Unimplemented_KeSetCurrentStackPointers);
+
+static uint32_t Unimplemented_MmSetAddressProtect()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__MmSetAddressProtect, Unimplemented_MmSetAddressProtect);
+
+static uint32_t Unimplemented_IoDismountVolumeByFileHandle()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__IoDismountVolumeByFileHandle, Unimplemented_IoDismountVolumeByFileHandle);
+
+static uint32_t Unimplemented_NtDeviceIoControlFile()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__NtDeviceIoControlFile, Unimplemented_NtDeviceIoControlFile);
+
+static uint32_t Unimplemented_IoDismountVolume()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__IoDismountVolume, Unimplemented_IoDismountVolume);
+
+static uint32_t Unimplemented_XeKeysConsolePrivateKeySign()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XeKeysConsolePrivateKeySign, Unimplemented_XeKeysConsolePrivateKeySign);
+
+static uint32_t Unimplemented_XeKeysConsoleSignatureVerification()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XeKeysConsoleSignatureVerification, Unimplemented_XeKeysConsoleSignatureVerification);
+
+static uint32_t Unimplemented_NtQueueApcThread()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__NtQueueApcThread, Unimplemented_NtQueueApcThread);
+
+static uint32_t Unimplemented_NetDll_getpeername()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__NetDll_getpeername, Unimplemented_NetDll_getpeername);
+
+static uint32_t Unimplemented_NetDll_getsockname()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__NetDll_getsockname, Unimplemented_NetDll_getsockname);
+
+static uint32_t Unimplemented_NetDll_getsockopt()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__NetDll_getsockopt, Unimplemented_NetDll_getsockopt);
+
+static uint32_t Unimplemented_XamLoaderSetLaunchData()
+{
+    LOG_UTILITY("not implemented");
+    return 0;
+}
+GUEST_FUNCTION_HOOK(__imp__XamLoaderSetLaunchData, Unimplemented_XamLoaderSetLaunchData);
 
 static uint32_t Unimplemented_XampXAuthStartup()
 {
@@ -353,20 +577,6 @@ static uint32_t Unimplemented_NetDll_XHttpCrackUrl()
 }
 GUEST_FUNCTION_HOOK(__imp__NetDll_XHttpCrackUrl, Unimplemented_NetDll_XHttpCrackUrl);
 
-static uint32_t Unimplemented_XNetLogonGetMachineID()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XNetLogonGetMachineID, Unimplemented_XNetLogonGetMachineID);
-
-static uint32_t Unimplemented_XNetLogonGetTitleID()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XNetLogonGetTitleID, Unimplemented_XNetLogonGetTitleID);
-
 static uint32_t Unimplemented_XamUserGetMembershipTierFromXUID()
 {
     LOG_UTILITY("not implemented");
@@ -380,20 +590,6 @@ static uint32_t Unimplemented_XamUserGetOnlineCountryFromXUID()
     return 0;
 }
 GUEST_FUNCTION_HOOK(__imp__XamUserGetOnlineCountryFromXUID, Unimplemented_XamUserGetOnlineCountryFromXUID);
-
-static uint32_t Unimplemented_XamSessionRefObjByHandle()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamSessionRefObjByHandle, Unimplemented_XamSessionRefObjByHandle);
-
-static uint32_t Unimplemented_XamSessionCreateHandle()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamSessionCreateHandle, Unimplemented_XamSessionCreateHandle);
 
 static uint32_t Unimplemented_XamGetDashBackstackNodesCount()
 {
@@ -500,13 +696,6 @@ static uint32_t Unimplemented_XamBackgroundDownloadItemMakeFirst()
 }
 GUEST_FUNCTION_HOOK(__imp__XamBackgroundDownloadItemMakeFirst, Unimplemented_XamBackgroundDownloadItemMakeFirst);
 
-static uint32_t Unimplemented_XMsgCancelIORequest()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XMsgCancelIORequest, Unimplemented_XMsgCancelIORequest);
-
 static uint32_t Unimplemented_XGetAudioFlags()
 {
     LOG_UTILITY("not implemented");
@@ -520,13 +709,6 @@ static uint32_t Unimplemented_NetDll_WSARecv()
     return 0;
 }
 GUEST_FUNCTION_HOOK(__imp__NetDll_WSARecv, Unimplemented_NetDll_WSARecv);
-
-static uint32_t Unimplemented_NetDll_recvfrom()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__NetDll_recvfrom, Unimplemented_NetDll_recvfrom);
 
 static uint32_t Unimplemented_NetDll_WSARecvFrom()
 {
@@ -542,13 +724,6 @@ static uint32_t Unimplemented_NetDll_WSASend()
 }
 GUEST_FUNCTION_HOOK(__imp__NetDll_WSASend, Unimplemented_NetDll_WSASend);
 
-static uint32_t Unimplemented_NetDll_sendto()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__NetDll_sendto, Unimplemented_NetDll_sendto);
-
 static uint32_t Unimplemented_NetDll_WSASendTo()
 {
     LOG_UTILITY("not implemented");
@@ -562,13 +737,6 @@ static uint32_t Unimplemented_NetDll_WSAEventSelect()
     return 0;
 }
 GUEST_FUNCTION_HOOK(__imp__NetDll_WSAEventSelect, Unimplemented_NetDll_WSAEventSelect);
-
-static uint32_t Unimplemented_NetDll_WSAGetLastError()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__NetDll_WSAGetLastError, Unimplemented_NetDll_WSAGetLastError);
 
 static uint32_t Unimplemented_NetDll_WSACreateEvent()
 {
@@ -590,104 +758,6 @@ static uint32_t Unimplemented_NetDll_XnpLogonGetStatus()
     return 0;
 }
 GUEST_FUNCTION_HOOK(__imp__NetDll_XnpLogonGetStatus, Unimplemented_NetDll_XnpLogonGetStatus);
-
-static uint32_t Unimplemented_XamVoiceHeadsetPresent()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamVoiceHeadsetPresent, Unimplemented_XamVoiceHeadsetPresent);
-
-static uint32_t Unimplemented_XamVoiceClose()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamVoiceClose, Unimplemented_XamVoiceClose);
-
-static uint32_t Unimplemented_XamVoiceSubmitPacket()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamVoiceSubmitPacket, Unimplemented_XamVoiceSubmitPacket);
-
-static uint32_t Unimplemented_XamTaskShouldExit()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamTaskShouldExit, Unimplemented_XamTaskShouldExit);
-
-static uint32_t Unimplemented_XamTaskCloseHandle()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamTaskCloseHandle, Unimplemented_XamTaskCloseHandle);
-
-static uint32_t Unimplemented_XamTaskSchedule()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamTaskSchedule, Unimplemented_XamTaskSchedule);
-
-static uint32_t Unimplemented_XamUserAreUsersFriends()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamUserAreUsersFriends, Unimplemented_XamUserAreUsersFriends);
-
-static uint32_t Unimplemented_XamShowMarketplaceDownloadItemsUI()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamShowMarketplaceDownloadItemsUI, Unimplemented_XamShowMarketplaceDownloadItemsUI);
-
-static uint32_t Unimplemented_XamShowFriendRequestUI()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamShowFriendRequestUI, Unimplemented_XamShowFriendRequestUI);
-
-static uint32_t Unimplemented_XamShowMarketplaceUI()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamShowMarketplaceUI, Unimplemented_XamShowMarketplaceUI);
-
-static uint32_t Unimplemented_XamShowPlayerReviewUI()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamShowPlayerReviewUI, Unimplemented_XamShowPlayerReviewUI);
-
-static uint32_t Unimplemented_XamShowGamerCardUIForXUID()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamShowGamerCardUIForXUID, Unimplemented_XamShowGamerCardUIForXUID);
-
-static uint32_t Unimplemented_XamShowKeyboardUI()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamShowKeyboardUI, Unimplemented_XamShowKeyboardUI);
-
-static uint32_t Unimplemented_XamShowFriendsUI()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XamShowFriendsUI, Unimplemented_XamShowFriendsUI);
 
 static uint32_t Unimplemented_VdSetDisplayModeOverride()
 {
@@ -759,61 +829,12 @@ static uint32_t Unimplemented_XAudioSetSpeakerConfig()
 }
 GUEST_FUNCTION_HOOK(__imp__XAudioSetSpeakerConfig, Unimplemented_XAudioSetSpeakerConfig);
 
-static uint32_t Unimplemented_MmSetAddressProtect()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__MmSetAddressProtect, Unimplemented_MmSetAddressProtect);
-
 static uint32_t Unimplemented_XexTitleHash()
 {
     LOG_UTILITY("not implemented");
     return 0;
 }
 GUEST_FUNCTION_HOOK(__imp__XexTitleHash, Unimplemented_XexTitleHash);
-
-static uint32_t Unimplemented_XAudioGetDuckerLevel()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XAudioGetDuckerLevel, Unimplemented_XAudioGetDuckerLevel);
-
-static uint32_t Unimplemented_XAudioEnableDucker()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XAudioEnableDucker, Unimplemented_XAudioEnableDucker);
-
-static uint32_t Unimplemented_XAudioGetDuckerReleaseTime()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XAudioGetDuckerReleaseTime, Unimplemented_XAudioGetDuckerReleaseTime);
-
-static uint32_t Unimplemented_XAudioGetDuckerAttackTime()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XAudioGetDuckerAttackTime, Unimplemented_XAudioGetDuckerAttackTime);
-
-static uint32_t Unimplemented_XAudioGetDuckerHoldTime()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XAudioGetDuckerHoldTime, Unimplemented_XAudioGetDuckerHoldTime);
-
-static uint32_t Unimplemented_XAudioGetDuckerThreshold()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XAudioGetDuckerThreshold, Unimplemented_XAudioGetDuckerThreshold);
 
 static uint32_t Unimplemented_MmMapIoSpace()
 {
@@ -822,51 +843,9 @@ static uint32_t Unimplemented_MmMapIoSpace()
 }
 GUEST_FUNCTION_HOOK(__imp__MmMapIoSpace, Unimplemented_MmMapIoSpace);
 
-static uint32_t Unimplemented_NtDeviceIoControlFile()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__NtDeviceIoControlFile, Unimplemented_NtDeviceIoControlFile);
-
-static uint32_t Unimplemented_IoDismountVolumeByFileHandle()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__IoDismountVolumeByFileHandle, Unimplemented_IoDismountVolumeByFileHandle);
-
 static uint32_t Unimplemented_NtWriteFileGather()
 {
     LOG_UTILITY("not implemented");
     return 0;
 }
 GUEST_FUNCTION_HOOK(__imp__NtWriteFileGather, Unimplemented_NtWriteFileGather);
-
-static uint32_t Unimplemented_IoDismountVolume()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__IoDismountVolume, Unimplemented_IoDismountVolume);
-
-static uint32_t Unimplemented_XeKeysConsolePrivateKeySign()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XeKeysConsolePrivateKeySign, Unimplemented_XeKeysConsolePrivateKeySign);
-
-static uint32_t Unimplemented_XeKeysConsoleSignatureVerification()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__XeKeysConsoleSignatureVerification, Unimplemented_XeKeysConsoleSignatureVerification);
-
-static uint32_t Unimplemented_KeSetCurrentStackPointers()
-{
-    LOG_UTILITY("not implemented");
-    return 0;
-}
-GUEST_FUNCTION_HOOK(__imp__KeSetCurrentStackPointers, Unimplemented_KeSetCurrentStackPointers);

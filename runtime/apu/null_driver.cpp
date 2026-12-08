@@ -68,9 +68,16 @@ static void AudioThread()
             uint32_t pulls;
             uint64_t silentFrames;
             audio_output::TakeShortfalls(pulls, silentFrames);
-            LOGFN("audio: {} game frames in 10 s (1875 = real time), {} short device pulls ({:.0f} ms of silence), slowest game audio frame {:.1f} ms, {} over 5.3 ms",
+            // Xcompiler (Halo 4, 2026-12-08): the device's own underruns (heard as clicks with the
+            // queue full) and the output delay, queue + device.
+            int32_t xruns;
+            double deviceMs;
+            audio_output::TakeDeviceStats(xruns, deviceMs);
+            const double queueMs = audio_output::Queued() * 1000.0 / XAUDIO_SAMPLES_HZ;
+            LOGFN("audio: {} game frames in 10 s (1875 = real time), {} short device pulls ({:.0f} ms of silence), slowest game audio frame {:.1f} ms, {} over 5.3 ms, {} device xruns, delay {:.0f} ms (queue {:.0f} + device {:.0f})",
                 frames, pulls, silentFrames * 1000.0 / XAUDIO_SAMPLES_HZ,
-                std::chrono::duration<double, std::milli>(slowest).count(), overFrame);
+                std::chrono::duration<double, std::milli>(slowest).count(), overFrame,
+                xruns, queueMs + std::max(deviceMs, 0.0), queueMs, deviceMs);
             nextReport = callStart + 10s;
             slowest = {};
             overFrame = 0;

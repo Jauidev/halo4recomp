@@ -1136,6 +1136,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       device->properties_.descriptorBindingSamplerUpdateAfterBind =
           features_1_2.supported.descriptorBindingSampledImageUpdateAfterBind;
       XE_UI_VULKAN_FEATURE_2(features_1_2, descriptorBindingVariableDescriptorCount);
+      // Xcompiler (Halo 4, 2026-12-08): memory-export compute modules that sample textures.
+      XE_UI_VULKAN_FEATURE_2(features_1_2, shaderSampledImageArrayNonUniformIndexing);
       XE_UI_VULKAN_FEATURE_2(features_1_2, bufferDeviceAddress);
     }
   } else {

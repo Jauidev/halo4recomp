@@ -162,6 +162,9 @@ class VulkanDevice {
     bool descriptorBindingSamplerUpdateAfterBind = false;
     bool descriptorBindingUpdateUnusedWhilePending = false;
     bool descriptorBindingVariableDescriptorCount = false;
+    // Xcompiler (Halo 4, 2026-12-08): memory-export compute modules that sample textures
+    // (native_spirv_memexport_compute.h) index them non-uniformly.
+    bool shaderSampledImageArrayNonUniformIndexing = false;
     bool bufferDeviceAddress = false;
     bool timelineSemaphore = false;
     bool shaderFloat16 = false;

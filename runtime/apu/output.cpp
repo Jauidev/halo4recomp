@@ -7,6 +7,7 @@
 
 #if defined(__ANDROID__)
 #include <aaudio/AAudio.h>
+#include <time.h>
 #endif
 
 namespace
@@ -52,6 +53,10 @@ namespace
 #if defined(__ANDROID__)
     AAudioStream* g_stream;
     std::atomic<bool> g_reopen;
+    // g_stream between the thread that reopens it (Push, the game's sound thread) and the audio
+    // thread's pause and statistics.
+    std::mutex g_streamMutex;
+    int32_t g_lastXRuns; // under g_streamMutex
 
     aaudio_data_callback_result_t DataCallback(AAudioStream*, void*, void* audioData, int32_t numFrames)
     {
@@ -69,18 +74,24 @@ namespace
 
     // XPORT_AUDIO_MODE: low asks for a low-latency stream, which Android gives as a fast track:
     // AudioFlinger's FastMixer and this process's callback thread wake every 256 frames (5.3 ms,
-    // ~190 times a second; 84 ms of latency, 2026-10-26). normal (the default since 2026-10-26)
-    // uses the ordinary mixer (20-40 ms periods, a few dozen wakeups a second, somewhat more
+    // ~190 times a second; 84 ms of latency, 2026-10-26). normal (the default from 2026-10-26 to
+    // 2026-12-08) uses the ordinary mixer (20-40 ms periods, a few dozen wakeups a second, somewhat more
     // latency) and power the deep buffer path: fewer wakeups of two threads for the whole session,
     // at the cost of audio delay.
+    // Xcompiler (Halo 4, 2026-12-08): low latency is the default again. The community reported
+    // late sound (and clicks) on mid and high range phones. Without a mode Android may give the
+    // stream a big buffer (the 5130-frame bursts above: the queue then holds 2 x 107 ms) and the
+    // delay grows past what the phone it was measured on shows (~170 ms: queue 80-100 + device
+    // ~80). Oboe's guide: LowLatency for games. A fast track's callback thread also runs at
+    // real-time priority, so the rest of the process cannot delay it. normal: the old default.
     aaudio_performance_mode_t PerformanceMode()
     {
         const char* mode = getenv("XPORT_AUDIO_MODE");
-        if (mode && strcmp(mode, "low") == 0)
-            return AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
+        if (mode && strcmp(mode, "normal") == 0)
+            return AAUDIO_PERFORMANCE_MODE_NONE;
         if (mode && strcmp(mode, "power") == 0)
             return AAUDIO_PERFORMANCE_MODE_POWER_SAVING;
-        return AAUDIO_PERFORMANCE_MODE_NONE;
+        return AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
     }
 
     bool OpenStream()
@@ -120,9 +131,12 @@ namespace
         const uint32_t queueFrames = uint32_t(uint64_t(queueMs) * XAUDIO_SAMPLES_HZ / 1000);
         g_queueTarget = std::min<uint32_t>(std::max<uint32_t>({XAUDIO_NUM_SAMPLES * 3, g_burst * 2, queueFrames}),
             RING_FRAMES - XAUDIO_NUM_SAMPLES * 4);
-        LOGF_UTILITY("AAudio: {} Hz, burst {} frames, buffer {} frames, {} frames queued",
+        LOGF_UTILITY("AAudio: {} Hz, burst {} frames, buffer {} frames, {} frames queued, performance mode {} (asked {}), sharing {}",
             AAudioStream_getSampleRate(g_stream), burst,
-            AAudioStream_getBufferSizeInFrames(g_stream), g_queueTarget.load());
+            AAudioStream_getBufferSizeInFrames(g_stream), g_queueTarget.load(),
+            int(AAudioStream_getPerformanceMode(g_stream)), int(PerformanceMode()),
+            int(AAudioStream_getSharingMode(g_stream)));
+        g_lastXRuns = 0;
         return true;
     }
 #endif
@@ -135,6 +149,7 @@ namespace
 #if defined(__ANDROID__)
         if (g_reopen.exchange(false))
         {
+            std::lock_guard guard{ g_streamMutex };
             if (g_stream != nullptr)
                 AAudioStream_close(g_stream);
             OpenStream();
@@ -217,9 +232,41 @@ void audio_output::TakeShortfalls(uint32_t& pulls, uint64_t& silentFrames)
     silentFrames = g_silentFrames.exchange(0, std::memory_order_relaxed);
 }
 
+void audio_output::TakeDeviceStats(int32_t& xruns, double& deviceLatencyMs)
+{
+    xruns = 0;
+    deviceLatencyMs = -1.0;
+#if defined(__ANDROID__)
+    std::lock_guard guard{ g_streamMutex };
+    if (g_stream == nullptr)
+        return;
+    const int32_t total = AAudioStream_getXRunCount(g_stream);
+    if (total >= 0)
+    {
+        xruns = total >= g_lastXRuns ? total - g_lastXRuns : total; // a reopened stream counts from 0
+        g_lastXRuns = total;
+    }
+    // Oboe's calculateLatencyMillis: when the frame written last will be heard, from the frame the
+    // device presented at timeNs.
+    int64_t position = 0;
+    int64_t timeNs = 0;
+    const int32_t rate = AAudioStream_getSampleRate(g_stream);
+    if (rate > 0 && AAudioStream_getTimestamp(g_stream, CLOCK_MONOTONIC, &position, &timeNs) == AAUDIO_OK)
+    {
+        timespec now{};
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        const int64_t nowNs = int64_t(now.tv_sec) * 1000000000 + now.tv_nsec;
+        const int64_t written = AAudioStream_getFramesWritten(g_stream);
+        const int64_t heardNs = timeNs + (written - position) * 1000000000 / rate;
+        deviceLatencyMs = double(heardNs - nowNs) / 1e6;
+    }
+#endif
+}
+
 void audio_output::SetPaused(bool paused)
 {
 #if defined(__ANDROID__)
+    std::lock_guard guard{ g_streamMutex };
     if (g_stream == nullptr)
         return;
     const aaudio_result_t result = paused ? AAudioStream_requestPause(g_stream) : AAudioStream_requestStart(g_stream);

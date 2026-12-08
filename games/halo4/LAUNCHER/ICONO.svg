@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="432" height="432">
+  <!-- The app icon (original art): a ring rising behind a planet at dawn. 108 x 108 like an Android
+       adaptive icon: the launcher's mask keeps at most the middle 72, everything that matters sits in
+       the middle 66. Only paths and user-space gradients, so res/drawable/*.xml (the vector drawables
+       the APK uses) repeat it shape by shape: change both together. -->
+  <defs>
+    <radialGradient id="sky" gradientUnits="userSpaceOnUse" cx="54" cy="66" r="80">
+      <stop offset="0" stop-color="#1D2E52"/>
+      <stop offset="0.45" stop-color="#0C1530"/>
+      <stop offset="1" stop-color="#03050C"/>
+    </radialGradient>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="54" cy="120" r="80">
+      <stop offset="0.72" stop-color="#FFC77A"/>
+      <stop offset="0.75" stop-color="#FF8F40" stop-opacity="0.8"/>
+      <stop offset="0.84" stop-color="#B8508C" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#3A2A80" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sun" gradientUnits="userSpaceOnUse" cx="54" cy="62" r="16">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.12" stop-color="#FFF3D6"/>
+      <stop offset="0.35" stop-color="#FFC170" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FF8A3D" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ringBack" gradientUnits="userSpaceOnUse" x1="23" y1="0" x2="85" y2="0">
+      <stop offset="0" stop-color="#3A6FA6"/>
+      <stop offset="1" stop-color="#8FB2D8"/>
+    </linearGradient>
+    <linearGradient id="ringFront" gradientUnits="userSpaceOnUse" x1="23" y1="0" x2="85" y2="0">
+      <stop offset="0" stop-color="#7CC4FF"/>
+      <stop offset="0.5" stop-color="#F4FBFF"/>
+      <stop offset="1" stop-color="#FFCF94"/>
+    </linearGradient>
+    <linearGradient id="planet" gradientUnits="userSpaceOnUse" x1="0" y1="62" x2="0" y2="100">
+      <stop offset="0" stop-color="#1A2338"/>
+      <stop offset="0.35" stop-color="#0B101C"/>
+      <stop offset="1" stop-color="#05070C"/>
+    </linearGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="12" y1="0" x2="96" y2="0">
+      <stop offset="0" stop-color="#4FB3FF" stop-opacity="0"/>
+      <stop offset="0.3" stop-color="#4FB3FF" stop-opacity="0.9"/>
+      <stop offset="0.5" stop-color="#FFF1D6"/>
+      <stop offset="0.7" stop-color="#4FB3FF" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#4FB3FF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="streak" gradientUnits="userSpaceOnUse" x1="18" y1="0" x2="90" y2="0">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- background layer (res/drawable/ic_launcher_background.xml) -->
+  <path fill="url(#sky)" d="M0,0 H108 V108 H0 Z"/>
+  <g fill="#FFFFFF">
+    <path fill-opacity="0.9" d="M29.5,26 A0.5,0.5 0 1,0 30.5,26 A0.5,0.5 0 1,0 29.5,26 Z"/>
+    <path fill-opacity="0.6" d="M40.65,19 A0.35,0.35 0 1,0 41.35,19 A0.35,0.35 0 1,0 40.65,19 Z"/>
+    <path fill-opacity="0.8" d="M65.55,24 A0.45,0.45 0 1,0 66.45,24 A0.45,0.45 0 1,0 65.55,24 Z"/>
+    <path fill-opacity="0.6" d="M77.65,33 A0.35,0.35 0 1,0 78.35,33 A0.35,0.35 0 1,0 77.65,33 Z"/>
+    <path fill-opacity="0.5" d="M23.7,38 A0.3,0.3 0 1,0 24.3,38 A0.3,0.3 0 1,0 23.7,38 Z"/>
+    <path fill-opacity="0.7" d="M86.6,38 A0.4,0.4 0 1,0 87.4,38 A0.4,0.4 0 1,0 86.6,38 Z"/>
+    <path fill-opacity="0.5" d="M49.7,31 A0.3,0.3 0 1,0 50.3,31 A0.3,0.3 0 1,0 49.7,31 Z"/>
+    <path fill-opacity="0.45" d="M58.75,37 A0.25,0.25 0 1,0 59.25,37 A0.25,0.25 0 1,0 58.75,37 Z"/>
+    <path fill-opacity="0.4" d="M35.75,35 A0.25,0.25 0 1,0 36.25,35 A0.25,0.25 0 1,0 35.75,35 Z"/>
+    <path fill-opacity="0.5" d="M71.7,17 A0.3,0.3 0 1,0 72.3,17 A0.3,0.3 0 1,0 71.7,17 Z"/>
+    <path fill-opacity="0.4" d="M89.7,26 A0.3,0.3 0 1,0 90.3,26 A0.3,0.3 0 1,0 89.7,26 Z"/>
+    <path fill-opacity="0.4" d="M17.7,28 A0.3,0.3 0 1,0 18.3,28 A0.3,0.3 0 1,0 17.7,28 Z"/>
+    <path fill-opacity="0.35" d="M45.8,42 A0.2,0.2 0 1,0 46.2,42 A0.2,0.2 0 1,0 45.8,42 Z"/>
+    <path fill-opacity="0.35" d="M27.75,47 A0.25,0.25 0 1,0 28.25,47 A0.25,0.25 0 1,0 27.75,47 Z"/>
+    <path fill-opacity="0.5" d="M56.7,14 A0.3,0.3 0 1,0 57.3,14 A0.3,0.3 0 1,0 56.7,14 Z"/>
+    <path fill-opacity="0.95" d="M33,24.8 L33.48,26.52 L35.2,27 L33.48,27.48 L33,29.2 L32.52,27.48 L30.8,27 L32.52,26.52 Z"/>
+    <path fill-opacity="0.8" d="M74,28.4 L74.35,29.65 L75.6,30 L74.35,30.35 L74,31.6 L73.65,30.35 L72.4,30 L73.65,29.65 Z"/>
+  </g>
+
+  <!-- foreground layer (res/drawable/ic_launcher_foreground.xml) -->
+  <path fill="url(#glow)" d="M-26,120 A80,80 0 1,0 134,120 A80,80 0 1,0 -26,120 Z"/>
+  <path fill="url(#sun)" d="M38,62 A16,16 0 1,0 70,62 A16,16 0 1,0 38,62 Z"/>
+  <path fill="url(#ringBack)" d="M22.95,64.74 A32,10 -14 0,1 85.05,49.26 L80.68,50.35 A27.5,6.4 -14 0,0 27.32,63.65 Z"/>
+  <path fill="url(#ringFront)" d="M22.95,64.74 A32,10 -14 0,0 85.05,49.26 L80.68,50.35 A27.5,6.4 -14 0,1 27.32,63.65 Z"/>
+  <path fill="url(#planet)" d="M-4,120 A58,58 0 1,0 112,120 A58,58 0 1,0 -4,120 Z"/>
+  <path fill="none" stroke="url(#rim)" stroke-width="0.8" d="M12,80 A58,58 0 0,1 96,80"/>
+  <path fill="url(#streak)" d="M18,62 A36,0.9 0 1,0 90,62 A36,0.9 0 1,0 18,62 Z"/>
+  <path fill="#FFFFFF" d="M52.4,62 A1.6,1.6 0 1,0 55.6,62 A1.6,1.6 0 1,0 52.4,62 Z"/>
+</svg>

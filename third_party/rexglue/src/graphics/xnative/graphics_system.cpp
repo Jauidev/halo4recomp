@@ -12701,18 +12701,24 @@ bool NativeGraphicsSystem::PrepareShaderSpirv(const RegisterShaderCommand& comma
         AnalyzeSpirvConstantRange(stock_late_spirv.data(), stock_late_spirv.size()).bytes[constant_bank]);
   }
   // Xcompiler (Halo 3): memory export through compute: the module as it is before the UBO
-  // rewrite (its constants stay behind the push-constant addresses; the compute layout has no
-  // sets).
+  // rewrite (its constants stay behind the push-constant addresses; the compute layout's only
+  // set is the merged texture set 0, for the shaders that sample).
   std::vector<uint32_t> memexport_compute_spirv;
+  bool memexport_compute_textures = false;
   if (command.stage == ShaderStage::kVertex && memexport_compute &&
       (cache_entry->specConstantsMask & (1u << 13))) {
     std::string convert_error;
+    // Xcompiler (Halo 4, 2026-12-08): a shader that samples textures is converted only when the
+    // compute layout has the texture set and the device indexes it non-uniformly
+    // (graphics_system.h, memexport_compute_textures_); otherwise it stays a draw.
     if (ConvertMemExportVertexSpirvToCompute(stock_early_spirv, memexport_compute_spirv,
-                                             &convert_error)) {
+                                             &convert_error, !memexport_compute_textures_,
+                                             &memexport_compute_textures)) {
       apply_nan_minmax(memexport_compute_spirv);
       apply_preserve_inf_nan(memexport_compute_spirv);
     } else {
       memexport_compute_spirv.clear();
+      memexport_compute_textures = false;
       REXLOG_WARN("xnative-memexport: vs={:016X} not converted to compute: {}", command.hash,
                   convert_error);
     }
@@ -12733,6 +12739,7 @@ bool NativeGraphicsSystem::PrepareShaderSpirv(const RegisterShaderCommand& comma
   out.early = std::move(stock_early_spirv);
   out.late = std::move(stock_late_spirv);
   out.memexport_compute = std::move(memexport_compute_spirv);
+  out.memexport_compute_textures = memexport_compute_textures;
   out.color_output_mask = stock_color_output_mask;
   out.watchdog_loops = passes.watchdog_loops;
   out.upload_constant_bytes = upload_constant_bytes;
@@ -12784,6 +12791,7 @@ bool NativeGraphicsSystem::BuildPreparedShader(const RegisterShaderCommand& comm
   std::vector<uint32_t> stock_early_spirv = std::move(prepared.early);
   std::vector<uint32_t> stock_late_spirv = std::move(prepared.late);
   std::vector<uint32_t> memexport_compute_spirv = std::move(prepared.memexport_compute);
+  const bool memexport_compute_textures = prepared.memexport_compute_textures;
   const size_t stock_early_spirv_size = stock_early_spirv.size() * sizeof(uint32_t);
   const size_t stock_late_spirv_size = stock_late_spirv.size() * sizeof(uint32_t);
   const uint32_t stock_color_output_mask = prepared.color_output_mask;
@@ -12914,7 +12922,9 @@ bool NativeGraphicsSystem::BuildPreparedShader(const RegisterShaderCommand& comm
     if (compute_pipeline) {
       resource->memexport_compute_module = compute_module;
       resource->memexport_compute_pipeline = compute_pipeline;
-      REXLOG_INFO("xnative-memexport: vs={:016X} runs as a compute shader", command.hash);
+      resource->memexport_compute_textures = memexport_compute_textures;
+      REXLOG_INFO("xnative-memexport: vs={:016X} runs as a compute shader{}", command.hash,
+                  memexport_compute_textures ? " (samples textures: set 0 bound)" : "");
     } else {
       if (compute_module) dfn.vkDestroyShaderModule(device, compute_module, nullptr);
       REXLOG_WARN("xnative-memexport: vs={:016X} compute pipeline failed", command.hash);
@@ -17777,6 +17787,14 @@ bool NativeGraphicsSystem::CreateNativeDescriptors() {
   }
   const auto& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
+  // Xcompiler (Halo 4, 2026-12-08): the merged texture set's stages. Where memory export runs
+  // through compute (Adreno and GPUs without vertex shader stores), the compute stage too: the
+  // particle updates that sample textures bind the draw's set at their dispatch
+  // (CreateMemExportComputeObjects, RecordMemExportCompute). The per-stage limits are one value
+  // for every stage, so the capacity found for the vertex stage holds for compute.
+  const VkShaderStageFlags texture_stages =
+      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
+      (MemExportComputeWanted() ? VK_SHADER_STAGE_COMPUTE_BIT : VkShaderStageFlags(0));
 
   const auto& limits = vulkan_device->properties();
   const std::string requested_backend = REXCVAR_GET(xnative_descriptor_backend);
@@ -17823,7 +17841,7 @@ bool NativeGraphicsSystem::CreateNativeDescriptors() {
                                    ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
                                    : VK_DESCRIPTOR_TYPE_SAMPLER;
       binding.descriptorCount = descriptor_count;
-      binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+      binding.stageFlags = texture_stages;
       const VkDescriptorBindingFlags binding_flags =
           VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
           VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
@@ -17916,7 +17934,8 @@ bool NativeGraphicsSystem::CreateNativeDescriptors() {
                                : index < kNativeIndexedImageDescriptorSetCount
                                    ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
                                    : VK_DESCRIPTOR_TYPE_SAMPLER;
-      binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+      binding.stageFlags = textures ? texture_stages
+                                    : VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
       binding_flags[index] = indexed && textures
                                  ? VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
                                        VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
@@ -18185,6 +18204,18 @@ bool NativeGraphicsSystem::CreateNativeDescriptors() {
 // Xcompiler (Halo 3): memory export through compute. The Mali-G615 (r44p1) lacks
 // vertexPipelineStoresAndAtomics and drops vertex shader stores: the export regions stayed zero
 // and 0xCDCDCDCD fill, and the particles and light glows reading them became giant white balls.
+bool NativeGraphicsSystem::MemExportComputeWanted() const {
+  auto* vulkan_provider = static_cast<ui::vulkan::VulkanProvider*>(provider_.get());
+  const ui::vulkan::VulkanDevice* vulkan_device = vulkan_provider->vulkan_device();
+  const uint32_t mode = REXCVAR_GET(xnative_memexport_compute);
+  const bool stores = vulkan_device->properties().vertexPipelineStoresAndAtomics;
+  VkPhysicalDeviceProperties device_properties{};
+  vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceProperties(
+      vulkan_device->physical_device(), &device_properties);
+  const bool adreno = device_properties.vendorID == 0x5143;
+  return !(mode == 2 || (mode == 0 && stores && !adreno));
+}
+
 bool NativeGraphicsSystem::CreateMemExportComputeObjects() {
   auto* vulkan_provider = static_cast<ui::vulkan::VulkanProvider*>(provider_.get());
   const ui::vulkan::VulkanDevice* vulkan_device = vulkan_provider->vulkan_device();
@@ -18199,11 +18230,9 @@ bool NativeGraphicsSystem::CreateMemExportComputeObjects() {
   // Redmi (Adreno 610, Turnip, 2026-11-11): the 8 memory-export shaders ran as compute and
   // the mist looked right, fps unchanged there (3.5, bound elsewhere). The Mali has no vertex
   // shader stores and already took compute: nothing changes for it.
-  VkPhysicalDeviceProperties device_properties{};
-  vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceProperties(
-      vulkan_device->physical_device(), &device_properties);
-  const bool adreno = device_properties.vendorID == 0x5143;
-  if (mode == 2 || (mode == 0 && stores && !adreno)) {
+  // (Xcompiler, Halo 4: the decision is MemExportComputeWanted, also asked by
+  // CreateNativeDescriptors.)
+  if (!MemExportComputeWanted()) {
     REXLOG_INFO("xnative-memexport: vertex shader stores {} (compute path off)",
                 stores ? "supported" : "unsupported");
     return false;
@@ -18224,14 +18253,30 @@ bool NativeGraphicsSystem::CreateMemExportComputeObjects() {
   layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
   layout_info.pushConstantRangeCount = 1;
   layout_info.pPushConstantRanges = &push_range;
+  // Xcompiler (Halo 4, 2026-12-08): set 0, the merged texture set the draws bind (its layout
+  // declares the compute stage: CreateNativeDescriptors asked MemExportComputeWanted), for the
+  // shaders that sample textures (graphics_system.h, memexport_compute_textures_).
+  const VkDescriptorSetLayout texture_set_layout = descriptor_set_layouts_[kNativeMergedTextureSet];
+  const bool non_uniform =
+      vulkan_device->properties().shaderSampledImageArrayNonUniformIndexing;
+  const bool textures = texture_set_layout != VK_NULL_HANDLE && non_uniform;
+  if (textures) {
+    layout_info.setLayoutCount = 1;
+    layout_info.pSetLayouts = &texture_set_layout;
+  }
   if (dfn.vkCreatePipelineLayout(device, &layout_info, nullptr, &memexport_compute_layout_) !=
       VK_SUCCESS) {
     memexport_compute_layout_ = VK_NULL_HANDLE;
     return false;
   }
+  memexport_compute_textures_ = textures;
   memexport_compute_enabled_ = true;
-  REXLOG_INFO("xnative-memexport: vertex shader stores {}: memory export runs as compute",
-              !stores ? "unsupported" : (mode == 1 ? "supported (forced)" : "supported (Adreno)"));
+  REXLOG_INFO("xnative-memexport: vertex shader stores {}: memory export runs as compute; shaders "
+              "that sample textures {}",
+              !stores ? "unsupported" : (mode == 1 ? "supported (forced)" : "supported (Adreno)"),
+              textures ? "too (texture set 0, non-uniform indexing)"
+                       : (non_uniform ? "stay draws (no texture set layout)"
+                                      : "stay draws (no non-uniform indexing)"));
   return true;
 }
 
@@ -18365,6 +18410,20 @@ bool NativeGraphicsSystem::RecordMemExportCompute(VkCommandBuffer command_buffer
   }
   if (NativeTessellationSegments(primitive_type)) return false;
   if (!count) return true;
+  // Xcompiler (Halo 4, 2026-12-08): a shader that samples textures binds the draw's merged
+  // texture set 0 (graphics_system.h, memexport_compute_textures_): the indexed backend's page
+  // (the indices in the draw's shared constants are relative to it), or a tuple set made with
+  // the same layout. The cached fallback's sets have another layout: the draw stays a draw.
+  VkDescriptorSet texture_set = VK_NULL_HANDLE;
+  if (vertex_shader->memexport_compute_textures) {
+    if (native_descriptor_backend_ == NativeDescriptorBackend::kIndexed) {
+      if (command.descriptor_page < native_descriptor_pages_.size())
+        texture_set = native_descriptor_pages_[command.descriptor_page].descriptor_sets[0];
+    } else if (!cached_pipeline_layout_) {
+      texture_set = command.draw_descriptor_sets[0];
+    }
+    if (!texture_set) return false;
+  }
   // The draw's constants, fetch table and export region table, as for the draw itself (state
   // commands only: valid outside a rendering scope).
   VkPipeline pipeline = GetOrCreateDrawPipeline(command, primitive_type, target, 0, restart);
@@ -18440,18 +18499,47 @@ bool NativeGraphicsSystem::RecordMemExportCompute(VkCommandBuffer command_buffer
     memexport_chain_.clear();
     memexport_chain_known_ = true;
   }
+  // Xcompiler (Halo 4, 2026-12-08): the textures a particle update samples were last written by
+  // draws, resolves or copies (the G-buffer resolves just before Halo 4's particle updates), and
+  // their barriers wait in the vertex and fragment stages only (ShaderReadStagesAfterWrite,
+  // ColorImageLayoutSynchronization): the run's first dispatch that samples waits for those
+  // writes and stages (chaining the layout transitions made for them) in the compute stage.
+  // After the run, CloseMemExportChain's barrier (compute to vertex and fragment) orders these
+  // reads before later layout changes, which wait in those stages.
+  if (texture_set && !memexport_chain_textures_synced_) {
+    FlushMemExportBatch(command_buffer);
+    VkMemoryBarrier texture_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    texture_barrier.srcAccessMask =
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    texture_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    dfn.vkCmdPipelineBarrier(command_buffer,
+                             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &texture_barrier, 0,
+                             nullptr, 0, nullptr);
+    memexport_chain_textures_synced_ = true;
+  }
   // One invocation per vertex, a record each (native_spirv_memexport_compute.h), into the pending
   // dispatch of this pipeline: independent draws of one shader run side by side. A pipeline
-  // change records the pending one first (no barrier: the run's test above found none needed).
-  if (memexport_batch_pipeline_ != vertex_shader->memexport_compute_pipeline) {
+  // change records the pending one first (no barrier: the run's test above found none needed),
+  // and so does a texture set change (one dispatch binds one set).
+  if (memexport_batch_pipeline_ != vertex_shader->memexport_compute_pipeline ||
+      (texture_set && memexport_batch_texture_set_ && memexport_batch_texture_set_ != texture_set)) {
     FlushMemExportBatch(command_buffer);
     memexport_batch_pipeline_ = vertex_shader->memexport_compute_pipeline;
   }
+  if (texture_set) memexport_batch_texture_set_ = texture_set;
   constexpr size_t kMaximumBatchInvocations = size_t(65535) * kMemExportComputeGroupSize;
   for (uint32_t done = 0; done < count; ++done) {
     if (memexport_batch_.size() >= kMaximumBatchInvocations) {
       FlushMemExportBatch(command_buffer);
       memexport_batch_pipeline_ = vertex_shader->memexport_compute_pipeline;
+      memexport_batch_texture_set_ = texture_set;
     }
     memexport_batch_.push_back({last_draw_push_constants_.vertex_constants,
                                 last_draw_push_constants_.pixel_constants,
@@ -18491,6 +18579,7 @@ void NativeGraphicsSystem::CloseMemExportChain(VkCommandBuffer command_buffer) {
   memexport_chain_open_ = false;
   memexport_chain_known_ = true;
   memexport_chain_.clear();
+  memexport_chain_textures_synced_ = false;  // graphics writes may follow before the next run
   if (!command_buffer) {
     return;
   }
@@ -18516,6 +18605,8 @@ void NativeGraphicsSystem::FlushMemExportBatch(VkCommandBuffer command_buffer) {
   static_assert(sizeof(MemExportComputeRecord) == kMemExportComputeRecordBytes);
   const VkPipeline pipeline = memexport_batch_pipeline_;
   memexport_batch_pipeline_ = VK_NULL_HANDLE;
+  const VkDescriptorSet texture_set = memexport_batch_texture_set_;
+  memexport_batch_texture_set_ = VK_NULL_HANDLE;
   const uint32_t draws = memexport_batch_draws_;
   memexport_batch_draws_ = 0;
   if (memexport_batch_.empty()) {
@@ -18558,6 +18649,11 @@ void NativeGraphicsSystem::FlushMemExportBatch(VkCommandBuffer command_buffer) {
   const auto& dfn =
       static_cast<ui::vulkan::VulkanProvider*>(provider_.get())->vulkan_device()->functions();
   dfn.vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+  // Xcompiler (Halo 4): the draws' texture set, for a shader that samples (RecordMemExportCompute).
+  if (texture_set) {
+    dfn.vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                memexport_compute_layout_, 0, 1, &texture_set, 0, nullptr);
+  }
   const VkDeviceAddress table = allocation.device_address;
   dfn.vkCmdPushConstants(command_buffer, memexport_compute_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                          sizeof(table), &table);
@@ -35755,6 +35851,8 @@ bool NativeGraphicsSystem::RecordNativeFrame(
   memexport_chain_.clear();
   memexport_batch_.clear();
   memexport_batch_pipeline_ = VK_NULL_HANDLE;
+  memexport_batch_texture_set_ = VK_NULL_HANDLE;
+  memexport_chain_textures_synced_ = false;
   memexport_batch_draws_ = 0;
   for (size_t command_index = 0; command_index < current_frame_.size(); ++command_index) {
     breadcrumb_command = command_index;

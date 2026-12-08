@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace rex::graphics::xnative {
@@ -27,8 +29,26 @@ namespace rex::graphics::xnative {
 constexpr uint32_t kMemExportComputeGroupSize = 16;
 constexpr uint32_t kMemExportComputeRecordBytes = 32;
 
+// Xcompiler (Halo 4, 2026-12-08): shaders that read descriptors (textures and samplers). 14 of
+// Halo 4's 29 memory-export vertex shaders sample textures (the particle updates, through the
+// merged texture set 0 of native_spirv_descriptor_remap.h). Their compute module keeps those
+// variables, so the compute layout must have set 0 (CreateMemExportComputeObjects) and the
+// dispatch binds the draw's texture set (RecordMemExportCompute). Before this, the layout had no
+// sets: Turnip (Adreno 660, a community crash) faulted in tu_shader_create reading
+// layout->set[0], and the Mali read undefined textures.
+// One dispatch runs many draws, and padding records read a zero block: the texture index (read
+// from each record's shared constants) need not be uniform in a workgroup, so every descriptor
+// access (access chains, loads, sampled images) is decorated NonUniform, with the capabilities
+// ShaderNonUniform and SampledImageArrayNonUniformIndexing (the device feature
+// shaderSampledImageArrayNonUniformIndexing).
+// refuse_descriptor_resources: fail for such a shader instead (no texture set in the compute
+// layout, or no non-uniform indexing): the draw stays a draw. reads_descriptors: set when the
+// module reads descriptors.
 inline bool ConvertMemExportVertexSpirvToCompute(const std::vector<uint32_t>& in,
-                                                 std::vector<uint32_t>& out, std::string* error) {
+                                                 std::vector<uint32_t>& out, std::string* error,
+                                                 bool refuse_descriptor_resources = false,
+                                                 bool* reads_descriptors = nullptr) {
+  if (reads_descriptors) *reads_descriptors = false;
   constexpr uint32_t kMagic = 0x07230203u;
   constexpr uint16_t kOpTypeInt = 21, kOpTypeVector = 23, kOpTypeStruct = 30,
                      kOpTypePointer = 32, kOpConstant = 43, kOpFunction = 54, kOpVariable = 59,
@@ -41,7 +61,13 @@ inline bool ConvertMemExportVertexSpirvToCompute(const std::vector<uint32_t>& in
                      kOpDecorateId = 332, kOpDecorateString = 5632, kOpMemberDecorateString = 5633;
   constexpr uint32_t kStorageInput = 1, kStorageOutput = 3, kStoragePrivate = 6,
                      kStoragePushConstant = 9, kStoragePhysicalStorageBuffer = 5349;
-  constexpr uint32_t kDecorationBlock = 2, kDecorationBuiltIn = 11, kDecorationOffset = 35;
+  constexpr uint32_t kDecorationBlock = 2, kDecorationBuiltIn = 11, kDecorationOffset = 35,
+                     kDecorationDescriptorSet = 34, kDecorationNonUniform = 5300;
+  constexpr uint16_t kOpExtension = 10, kOpInBoundsAccessChain = 66, kOpPtrAccessChain = 67,
+                     kOpCopyObject = 83, kOpSampledImage = 86, kOpImage = 100, kOpSelect = 169,
+                     kOpPhi = 245;
+  constexpr uint32_t kCapabilityShaderNonUniform = 5301,
+                     kCapabilitySampledImageArrayNonUniformIndexing = 5307;
   constexpr uint32_t kBuiltInVertexIndex = 42, kBuiltInInstanceIndex = 43,
                      kBuiltInGlobalInvocationId = 28;
   constexpr uint32_t kModelVertex = 0, kModelGLCompute = 5, kModeLocalSize = 17;
@@ -69,12 +95,27 @@ inline bool ConvertMemExportVertexSpirvToCompute(const std::vector<uint32_t>& in
   std::vector<std::pair<uint32_t, std::vector<uint32_t>>> structs;  // id -> member types
   std::vector<uint32_t> interface_variables;                       // global Input/Output variables
   std::vector<std::pair<uint32_t, uint32_t>> variable_type;        // variable id -> pointer type
+  std::vector<std::pair<uint32_t, uint32_t>> descriptor_variables;  // variable id -> set
+  bool has_shader_non_uniform = false, has_sampled_image_non_uniform = false,
+       has_descriptor_indexing_extension = false;
   size_t first_function = 0;
   for (size_t i = 5; i < in.size();) {
     const uint32_t count = in[i] >> 16;
     const uint16_t op = uint16_t(in[i] & 0xFFFF);
     if (!count || i + count > in.size()) return fail("truncated instruction");
     switch (op) {
+      case kOpCapability:
+        if (count == 2 && in[i + 1] == kCapabilityShaderNonUniform) has_shader_non_uniform = true;
+        if (count == 2 && in[i + 1] == kCapabilitySampledImageArrayNonUniformIndexing)
+          has_sampled_image_non_uniform = true;
+        break;
+      case kOpExtension: {
+        const char* name = reinterpret_cast<const char*>(in.data() + i + 1);
+        const size_t limit = size_t(count - 1) * sizeof(uint32_t);
+        has_descriptor_indexing_extension |=
+            std::string(name, strnlen(name, limit)) == "SPV_EXT_descriptor_indexing";
+        break;
+      }
       case kOpEntryPoint:
         if (entry_index) return fail("several entry points");
         if (count < 4 || in[i + 1] != kModelVertex) return fail("not a vertex shader");
@@ -87,6 +128,8 @@ inline bool ConvertMemExportVertexSpirvToCompute(const std::vector<uint32_t>& in
           else if (in[i + 3] == kBuiltInInstanceIndex) instance_index_variable = in[i + 1];
           else if (in[i + 3] >= 4424 && in[i + 3] <= 4426) return fail("draw parameters");
         }
+        if (count >= 4 && in[i + 2] == kDecorationDescriptorSet)
+          descriptor_variables.emplace_back(in[i + 1], in[i + 3]);
         break;
       case kOpTypeInt:
         if (count == 4 && in[i + 2] == 32 && in[i + 3] == 0 && !uint_type) uint_type = in[i + 1];
@@ -128,6 +171,82 @@ inline bool ConvertMemExportVertexSpirvToCompute(const std::vector<uint32_t>& in
     i += count;
   }
   if (!entry_index || !entry_function || !first_function) return fail("no entry point");
+  // The descriptor variables the functions use (an id among their operands; a literal equal to one
+  // only counts one more, the safe side), then every value derived from them: access chains,
+  // loads, sampled images, images, copies, selects and phis (repeated until nothing is added:
+  // a phi can come before the value it merges).
+  std::vector<uint32_t> non_uniform;  // ids to decorate NonUniform, descriptor variables excluded
+  {
+    std::unordered_set<uint32_t> derived;
+    bool used = false;
+    for (size_t i = first_function; i < in.size() && !used;) {
+      const uint32_t count = in[i] >> 16;
+      if (!count || i + count > in.size()) return fail("truncated instruction");
+      for (uint32_t word = 1; word < count && !used; ++word) {
+        for (const auto& [variable, set] : descriptor_variables) {
+          if (in[i + word] != variable) continue;
+          if (set != 0) return fail("reads a descriptor outside set 0 (the compute layout's)");
+          used = true;
+        }
+      }
+      i += count;
+    }
+    if (used) {
+      if (refuse_descriptor_resources)
+        return fail("reads a descriptor (texture or sampler) the compute layout does not have");
+      for (const auto& [variable, set] : descriptor_variables) derived.insert(variable);
+      for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t i = first_function; i < in.size();) {
+          const uint32_t count = in[i] >> 16;
+          const uint16_t op = uint16_t(in[i] & 0xFFFF);
+          const uint32_t* instruction = in.data() + i;
+          i += count;
+          uint32_t first_operand = 0, operand_end = 0;
+          switch (op) {
+            case kOpAccessChain:
+            case kOpInBoundsAccessChain:
+            case kOpPtrAccessChain:
+            case kOpLoad:
+            case kOpCopyObject:
+            case kOpImage:
+              first_operand = 3;  // the base, the pointer, the object, the sampled image
+              operand_end = 4;
+              break;
+            case kOpSampledImage:
+              first_operand = 3;  // the image and the sampler
+              operand_end = 5;
+              break;
+            case kOpSelect:
+              first_operand = 4;  // the two objects
+              operand_end = 6;
+              break;
+            case kOpPhi:
+              first_operand = 3;  // value, parent pairs: the values
+              operand_end = count;
+              break;
+            default:
+              continue;
+          }
+          if (count < operand_end || derived.count(instruction[2])) continue;
+          for (uint32_t word = first_operand; word < operand_end;
+               word += op == kOpPhi ? 2 : 1) {
+            if (!derived.count(instruction[word])) continue;
+            derived.insert(instruction[2]);
+            non_uniform.push_back(instruction[2]);
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (reads_descriptors) *reads_descriptors = true;
+    }
+  }
+  const bool add_extension = !non_uniform.empty() && version < 0x00010500u &&
+                             !has_descriptor_indexing_extension;
+  const bool add_shader_non_uniform = !non_uniform.empty() && !has_shader_non_uniform;
+  const bool add_sampled_image_non_uniform =
+      !non_uniform.empty() && !has_sampled_image_non_uniform;
   if (!vertex_index_variable) return fail("no gl_VertexIndex");
   if (!uint_type || !ulong_type) return fail("no 32/64-bit unsigned integer type");
   if (!push_variable) return fail("no push constant block");
@@ -198,12 +317,30 @@ inline bool ConvertMemExportVertexSpirvToCompute(const std::vector<uint32_t>& in
   out.insert(out.end(), in.begin(), in.begin() + 5);
   out[3] = bound;
   bool in_entry_function = false, entry_prologue_done = false, decoration_written = false;
-  bool annotations_written = false;
+  bool annotations_written = false, capabilities_written = false;
   for (size_t i = 5; i < in.size();) {
     const uint32_t count = in[i] >> 16;
     const uint16_t op = uint16_t(in[i] & 0xFFFF);
     const uint32_t* instruction = in.data() + i;
     i += count;
+    // After the module's capabilities: the non-uniform ones, then the extension (SPIR-V before 1.5).
+    if (op != kOpCapability && !capabilities_written) {
+      if (add_shader_non_uniform)
+        out.insert(out.end(), {(2u << 16) | kOpCapability, kCapabilityShaderNonUniform});
+      if (add_sampled_image_non_uniform) {
+        out.insert(out.end(), {(2u << 16) | kOpCapability,
+                               kCapabilitySampledImageArrayNonUniformIndexing});
+      }
+      if (add_extension) {
+        static constexpr char kName[] = "SPV_EXT_descriptor_indexing";
+        const uint32_t words = uint32_t((sizeof(kName) + 3) / 4);  // with its NUL
+        out.push_back(((1u + words) << 16) | kOpExtension);
+        const size_t start = out.size();
+        out.resize(start + words, 0u);
+        std::memcpy(out.data() + start, kName, sizeof(kName));
+      }
+      capabilities_written = true;
+    }
     if (op == kOpCapability &&
         (instruction[1] == kCapabilityClipDistance || instruction[1] == kCapabilityCullDistance)) {
       continue;
@@ -251,6 +388,8 @@ inline bool ConvertMemExportVertexSpirvToCompute(const std::vector<uint32_t>& in
       out.insert(out.end(), {(3u << 16) | kOpDecorate, table_struct, kDecorationBlock});
       out.insert(out.end(),
                  {(5u << 16) | kOpMemberDecorate, table_struct, 0u, kDecorationOffset, 0u});
+      for (uint32_t id : non_uniform)
+        out.insert(out.end(), {(3u << 16) | kOpDecorate, id, kDecorationNonUniform});
       annotations_written = true;
     }
     if (op == kOpDecorate && is_interface(instruction[1])) {

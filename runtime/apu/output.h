@@ -30,6 +30,12 @@ namespace audio_output
     // crackling) and the frames of silence they filled in.
     void TakeShortfalls(uint32_t& pulls, uint64_t& silentFrames);
 
+    // Since the last call: the device's own underruns (AAudio xruns: its callback came late and
+    // AudioFlinger played a gap, with frames still queued here), and the device's latency now (from
+    // the frame written last to it reaching the speaker), in ms; -1 without a device timestamp.
+    // The queue's share of the delay is Queued(). The audio thread only.
+    void TakeDeviceStats(int32_t& xruns, double& deviceLatencyMs);
+
     // Stops or restarts the device's pulls (the app in the background). The audio thread only.
     void SetPaused(bool paused);
 }
