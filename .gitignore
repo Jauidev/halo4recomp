@@ -1,0 +1,10 @@
+/build/
+/work/
+/bin/
+__pycache__/
+*.pyc
+/games/*/ppc/
+/games/*/dlls/
+/games/*/data/shader/
+/games/*/data/pipeline_recipes.bin
+/games/*/gles-shaders/

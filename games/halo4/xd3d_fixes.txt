@@ -1,0 +1,57 @@
+# What tools/find_d3d.py did not find or got wrong in Halo 4 (XDK 2.0.21119), checked by hand
+# against GTA IV's (2.0.6274), Gears of War 3's (2.0.20500, games/gears_of_war_3) and Halo 3's.
+# tools/slot.py passes it on every port; it wins over the search.
+#   <name> <address>          a D3D function
+#   <name> -                  none in this game (its hook is left out)
+#   DeviceOffset(<n>) <m>     a device field: GTA IV keeps it at n, this game at m
+#
+# Unlike Gears of War 3, XDK 2.0.21119 as Halo 4 links it keeps GTA IV's signatures:
+# SetStreamSource has its offset (82271538: buffer +24 plus r6, size +28 minus r6), and
+# DrawIndexedVertices its base vertex (r5 goes to VGT_INDX_OFFSET, register 0x2102, before the
+# DRAW_INDX), and LockTextureRect is a function of its own. So XD3D_XDK_20500 stays 0 for it.
+
+#!votes-by-hand  (the functions below also line up the device fields: tools/find_d3d.py)
+
+DrawVertices 822746E8  # (device, primitive, start vertex, vertex count): DRAW_INDX auto-index (0xC0012201) at 822749D8; the same dirty-state flush (1920 / 6016) as DrawIndexedVertices
+DrawIndexedVertices 82274120  # (device, primitive, base vertex, start index, index count): li 8450 (0x2102 VGT_INDX_OFFSET) then stwu r5, DRAW_INDX (0xC0032201) at 82274480; count > 65535 is split
+BeginVertices 82273BA0  # DrawPrimitiveUP (device, primitive, vertex count, stride): mullw count * stride, auto-index DRAW_INDX; find_d3d's 0.781 checked
+ClearRectangle 8229F458  # the 0xC01C2B00 / 0xC00A2B00 packets (8229F7A0 / 8229F7F8); its zero vector below
+ADDR_NullClearColor 0x82139130  # ClearRectangle: lis -32236 / addi -28368 / lvx128 when no color is given; 16 zero bytes, aligned
+LockTextureRect 8309B2C0  # (texture, level, locked rect, rect, flags) -> 82304548 (texture, 0, 0, level, locked rect, rect, flags) by a tail call, as GTA IV's
+LockTextureRectArray -  # find_d3d's 82304548 is the 7-argument worker (flags in r9), not it: only LockTextureRect and the surface's LockRect (8309B5D0) call it
+Swap 830A00E8  # the only VdSwap (thunk 832F392C) caller; find_d3d's 0.703 checked
+UnlockResource 822C9890  # li -256 then lwarx / add / stwcx. on the lock count; find_d3d's 0.693 checked
+LockResource 82221748  # andi. 4112; find_d3d's 0.665 checked
+ReleaseResource 822EAC70  # lwarx add -1
+SetRenderTarget 822696F0  # lis 2 / ori 263 (the 0x20107 mask), addi r4,3204 (GTA 3108, Gears 3 3172)
+SetTexture 8227C150  # texture slot addi r4,3230 (GTA 3134, Gears 3 3198)
+Resolve 82242AD0  # public Resolve (device, flags, rects, texture, point, level, slice, clear color, f1 depth; stencil +92, parameters +100); wraps internal 82280808 (2 extra args)
+
+# Device fields, by GTA IV's offset, checked against the functions above. Up to about 10900 the
+# devices are the same (the register shadows: 10112, 10272, 10396, 10436, 10504, 10548, 10832 found
+# unmoved); 10896-10943 +128, 12179-12744 +384, 13184-13512 +384 to +420, as find_d3d lined up.
+DeviceOffset(1912) 1912  # SetStreamSource: stwx at (17 - stream + 222) * 8 = 1912 - 8 * stream
+DeviceOffset(1916) 1916  # SetStreamSource: stw at 1780 + (17 - stream) * 8 = 1916 - 8 * stream
+DeviceOffset(10824) 10824  # register shadow 0x2380 block (10832 found unmoved), as in Gears of War 3
+DeviceOffset(10836) 10836  # the same block
+DeviceOffset(10840) 10840  # the same block
+DeviceOffset(10844) 10844  # the same block
+DeviceOffset(11812) 12240  # SetVertexDeclaration (82280550) reads only 12240 there (Gears 3 12120)
+DeviceOffset(11816) 12248  # LockResource passes device + 12248 to 83099238 (Gears 3 12128); 8-aligned for the hook's 64-bit store
+DeviceOffset(11824) 12264  # SetStreamSource: stride words (Gears 3 12136)
+DeviceOffset(11844) 12284  # blend control, +440 as 11848 (find_d3d lined it up with 12284)
+DeviceOffset(11848) 12288  # ClearRectangle: scissor enable (Gears 3 12160)
+DeviceOffset(11868) 12308  # SetDepthStencilSurface (Gears 3 12180)
+DeviceOffset(11872) 12312  # SetDepthStencilSurface (Gears 3 12184)
+DeviceOffset(11942) 12356  # SetTexture (Gears 3 12228; 26 below the next, as there)
+DeviceOffset(11968) 12382  # SetTexture (Gears 3 12254)
+DeviceOffset(12452) 12836  # SetStreamSource: buffers, addi r29,3209: (stream + 3209) * 4 (GTA 3113)
+DeviceOffset(12536) 12920  # SetTexture: textures, addi r4,3230: 3230 * 4
+# The viewport, SetViewport 82257510: X f1 -> 13024, Y f2 -> 13028, width 13032, height 13036, MinZ f5
+# -> 13040, MaxZ f6 -> 13044, 13048 = 0, the scissor at 13052 for SetScissorRect (82257768): +384 for
+# all, so find_d3d's 12644 -> 13032 (one instruction) was the width.
+DeviceOffset(12644) 13028
+DeviceOffset(12648) 13032
+DeviceOffset(12652) 13036
+DeviceOffset(12656) 13040
+DeviceOffset(12660) 13044
