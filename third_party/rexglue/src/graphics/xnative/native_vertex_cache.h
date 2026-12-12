@@ -196,6 +196,17 @@ class NativeVertexCacheOptimizer {
   // Copies the indices; false (nothing queued) when the queue is full.
   bool Enqueue(std::shared_ptr<NativeVertexCacheRange> range, const void* indices,
                uint32_t index_count, bool index32) {
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+    const size_t bytes = size_t(index_count) * (index32 ? 4 : 2);
+    {
+      std::lock_guard lock(mutex_);
+      // Reordering is optional. Reject before allocating or reading the source.
+      if (jobs_.size() >= kMaxPending || bytes > kMaxSourceBytes - queued_bytes_) return false;
+      const auto* src = static_cast<const uint8_t*>(indices);
+      jobs_.push_back({std::move(range), std::vector<uint8_t>(src, src + bytes), index_count, index32});
+      queued_bytes_ += bytes;
+    }
+#else
     Job job{std::move(range), {}, index_count, index32};
     job.source.resize(size_t(index_count) * (index32 ? 4 : 2));
     std::memcpy(job.source.data(), indices, job.source.size());
@@ -204,12 +215,17 @@ class NativeVertexCacheOptimizer {
       if (jobs_.size() >= kMaxPending) return false;
       jobs_.push_back(std::move(job));
     }
+#endif
     condition_.notify_one();
     return true;
   }
 
  private:
   static constexpr size_t kMaxPending = 512;
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+  static constexpr size_t kMaxSourceBytes = 16u << 20;
+  size_t queued_bytes_ = 0;  // queued sources only, protected by mutex_
+#endif
   struct Job {
     std::shared_ptr<NativeVertexCacheRange> range;
     std::vector<uint8_t> source;
@@ -231,6 +247,9 @@ class NativeVertexCacheOptimizer {
       {
         std::unique_lock lock(mutex_);
         condition_.wait(lock, [this] { return !jobs_.empty(); });
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+        queued_bytes_ -= jobs_.front().source.size();
+#endif
         job = std::move(jobs_.front());
         jobs_.pop_front();
       }

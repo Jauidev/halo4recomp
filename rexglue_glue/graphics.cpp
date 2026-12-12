@@ -624,6 +624,11 @@ bool Initialize(uint8_t* guest_base, uint8_t* physical_base) {
   if (const char* list = getenv("XNATIVE_CVARS"); list && *list) {
     apply_options(list);
   }
+  // The launcher's Gráficos (runtime/os/launcher_ui.cpp, 2026-12-12): Bloom (XPORT_BLOOM=1:
+  // Halo 4's bloom back on; off by default since 2026-12-10).
+  if (const char* bloom = getenv("XPORT_BLOOM"); bloom && *bloom) {
+    apply_options(bloom[0] == '1' ? "xnative_halo4_bloom=true" : "xnative_halo4_bloom=false");
+  }
   // The renderer options of the launcher's patches (MainActivity's Patches.java,
   // config/opciones.txt "cvar name=value"), after the app's own.
   if (const char* list = getenv("XPORT_PATCH_CVARS"); list && *list) {

@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
 #include <map>
 #include <sstream>
 #include <string>
@@ -34,6 +35,8 @@
 // Turnip or an imported driver, or null for the system loader. Weak so ReXGlue still links
 // without the runtime.
 extern "C" __attribute__((weak)) void* xport_open_vulkan_loader();
+// (runtime/os/vk_driver.cpp, 2026-12-09) Turnip on an Adreno whose own driver failed, or null.
+extern "C" __attribute__((weak)) void* xport_open_vulkan_fallback_loader();
 #endif
 
 REXCVAR_DEFINE_BOOL(vulkan_log_debug_messages, true, "UI/Vulkan", "Log Vulkan debug messages");
@@ -47,9 +50,37 @@ namespace rex {
 namespace ui {
 namespace vulkan {
 
+namespace {
+std::atomic<bool> g_force_system_loader{false};
+std::atomic<bool> g_last_alternative_loader{false};
+// A loader xport_open_vulkan_fallback_loader opened, taken by the next Create.
+std::atomic<void*> g_fallback_loader{nullptr};
+}  // namespace
+
+bool VulkanInstance::LastCreateUsedAlternativeLoader() {
+  return g_last_alternative_loader.load(std::memory_order_acquire);
+}
+
+void VulkanInstance::ForceSystemLoader() {
+  g_force_system_loader.store(true, std::memory_order_release);
+}
+
+bool VulkanInstance::ForceFallbackLoader() {
+#if REX_PLATFORM_ANDROID
+  if (!xport_open_vulkan_fallback_loader) return false;
+  void* handle = xport_open_vulkan_fallback_loader();
+  if (!handle) return false;
+  g_fallback_loader.store(handle, std::memory_order_release);
+  return true;
+#else
+  return false;
+#endif
+}
+
 std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
                                                        const bool try_enable_validation) {
   std::unique_ptr<VulkanInstance> vulkan_instance(new VulkanInstance());
+  g_last_alternative_loader.store(false, std::memory_order_release);
 
   // Load the RenderDoc API if connected.
 
@@ -94,10 +125,15 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
 #if REX_PLATFORM_ANDROID
   // the Adreno loader, which loads Mesa's Turnip instead of the phone's driver
   // (runtime/os/vk_driver.cpp); null when files/vk_driver asks for the phone's driver.
-  if (xport_open_vulkan_loader) {
+  if (void* handle = g_fallback_loader.exchange(nullptr, std::memory_order_acq_rel)) {
+    vulkan_instance->loader_.Adopt(handle);
+    loader_loaded = true;
+    g_last_alternative_loader.store(true, std::memory_order_release);
+  } else if (xport_open_vulkan_loader && !g_force_system_loader.load(std::memory_order_acquire)) {
     if (void* handle = xport_open_vulkan_loader()) {
       vulkan_instance->loader_.Adopt(handle);
       loader_loaded = true;
+      g_last_alternative_loader.store(true, std::memory_order_release);
     }
   }
   if (!loader_loaded)

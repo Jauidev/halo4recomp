@@ -138,6 +138,13 @@ namespace
         // FgaPaint): Off, x2 -> XPORT_FGA=1 (x4 removed 2026-12-07: too heavy for the GPU). Its frames
         // show as "FG" in the port's FPS counter (FGA's own counter on the image was removed).
         int fga = 0;
+#if XPORT_TITLE_ID == 0x4D530919
+        // Halo 4's Gráficos (2026-12-12, the user): Bloom Off, On -> XPORT_BLOOM (off since
+        // 2026-12-10: the light burnt the whole map); rexglue_glue/graphics.cpp turns it into the
+        // cvar. (A Resolución 540p was taken out the same day: the background drew over the scene,
+        // launcher_ui.cpp.con-540p and RESOLUCION_540P.md.)
+        int bloom = 0;
+#endif
 #if XPORT_TITLE_ID == 0x4D5308AB
         // Gears of War 3's Gráficos (games/gears_of_war_3/game.cpp applies them).
         int shadows = 0;             // On, Off: the real-time shadows
@@ -701,6 +708,9 @@ namespace
         text += fmt::format("shadows={}\neffects={}\n", c.shadows, c.effects);
 #endif
         text += fmt::format("api={}\ngraphics={}\nfga={}\n", c.api, c.graphics, c.fga);
+#if XPORT_TITLE_ID == 0x4D530919
+        text += fmt::format("bloom={}\n", c.bloom);
+#endif
         if (!WriteText(ConfigPath(), text))
             LOGFN_WARNING("launcher: {} could not be written", ConfigPath().string());
     }
@@ -731,6 +741,9 @@ namespace
             if (key == "driver") c.driver = value.empty() ? "auto" : value;
             else if (key == "api") number(c.api, 2);
             else if (key == "graphics") number(c.graphics, 2);
+#if XPORT_TITLE_ID == 0x4D530919
+            else if (key == "bloom") number(c.bloom, 2);
+#endif
             else if (key == "fga") { number(c.fga, 3); if (c.fga > 1) c.fga = 1; }  // the old x4: x2
             else if (key == "auto_backup") number(c.autoBackup, 3);
             else if (key == "last_backup") c.lastBackupDay = value;
@@ -1251,6 +1264,10 @@ namespace
 #endif
         // Gráficos' mode (Halo 4: TitleGraphicsMode in d3d_hooks.cpp).
         options += c.graphics == 0 ? " XPORT_GRAPHICS=rendimiento" : " XPORT_GRAPHICS=calidad";
+#if XPORT_TITLE_ID == 0x4D530919
+        // Halo 4: Bloom (rexglue_glue/graphics.cpp).
+        options += fmt::format(" XPORT_BLOOM={}", c.bloom);
+#endif
         // FGA: 1 x2 (the presenter's FgaMode); its frames show in the FPS counter as "FG".
         if (c.fga != 0)
             options += fmt::format(" XPORT_FGA={}", c.fga);
@@ -2395,6 +2412,9 @@ namespace
     {
         SettingCard(grid, "##graphics", "Modo", {"Rendimiento", "Calidad"}, g.config.graphics, 2);
         SettingCard(grid, "##fga", "FGA", {"Off", "x2"}, g.config.fga);
+#if XPORT_TITLE_ID == 0x4D530919
+        SettingCard(grid, "##bloom", "Bloom", {"Off", "On"}, g.config.bloom);
+#endif
     }
 
     // A patch's status as its tag: the text and its colour.

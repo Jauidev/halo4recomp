@@ -218,6 +218,9 @@ NativeTextureDiskCache::~NativeTextureDiskCache() {
     warm_queued_bytes_ = 0;
   }
   warm_wake_.notify_all();
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+  read_finished_.notify_all();
+#endif
   if (warm_thread_.joinable()) {
     warm_thread_.join();
   }
@@ -277,13 +280,13 @@ std::shared_ptr<NativeTextureDiskCache::Read> NativeTextureDiskCache::Prefetch(c
   // H2 (rend41): WILLNEED only asks; the kernel may read part of a large record, or nothing under
   // memory pressure, and the recorder then waited (up to 12 ms a frame) and copied it through page
   // faults (66-108 ms frames coming back to an area). The warm thread reads the pages in now.
-  if (warm) QueueWarm(first, last);
+  if (warm) QueueWarm(first, last, *read);
 #endif
   read->ready.store(true, std::memory_order_release);
   return read;
 }
 
-void NativeTextureDiskCache::QueueWarm(uint64_t first, uint64_t last) {
+void NativeTextureDiskCache::QueueWarm(uint64_t first, uint64_t last, Read& read) {
   if (!map_ || last <= first) return;
   {
     std::lock_guard lock(warm_mutex_);
@@ -294,6 +297,9 @@ void NativeTextureDiskCache::QueueWarm(uint64_t first, uint64_t last) {
       return;
     }
     warm_ranges_.emplace_back(first, last);
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+    read.warm_ticket = ++warm_issued_;
+#endif
     warm_queued_bytes_ += last - first;
   }
   warm_wake_.notify_one();
@@ -358,9 +364,25 @@ void NativeTextureDiskCache::WarmMain() {
       }
     }
     lock.lock();
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+    ++warm_finished_;
+    read_finished_.notify_all();
+#endif
   }
 #endif
 }
+
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+void NativeTextureDiskCache::WaitForRead(const Read& read,
+                                         std::chrono::steady_clock::time_point deadline) {
+  if (read.mapped && !read.warm_ticket) return;
+  std::unique_lock lock(warm_mutex_);
+  read_finished_.wait_until(lock, deadline, [&] {
+    return warm_stop_ || (read.mapped ? warm_finished_ >= read.warm_ticket
+                                     : read.ready.load(std::memory_order_acquire));
+  });
+}
+#endif
 
 bool NativeTextureDiskCache::Resident(const Read& read) const {
 #if defined(_WIN32)
@@ -371,7 +393,12 @@ bool NativeTextureDiskCache::Resident(const Read& read) const {
   const uintptr_t first = uintptr_t(read.mapped) & ~(page - 1);
   const uintptr_t last = uintptr_t(read.mapped) + sizeof(RecordHeader) + read.mapped_size;
   const size_t pages = size_t((last - first + page - 1) / page);
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+  thread_local std::vector<unsigned char> resident;
+  resident.resize(pages);
+#else
   std::vector<unsigned char> resident(pages);
+#endif
   if (mincore(reinterpret_cast<void*>(first), size_t(last - first), resident.data()) != 0) {
     return true;  // unknown: the copy faults in what is missing
   }
@@ -511,7 +538,15 @@ void NativeTextureDiskCache::DoRead(PendingRead& pending) {
     pending.read->data = std::move(data);
   }
 #endif
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+  {
+    std::lock_guard lock(warm_mutex_);
+    pending.read->ready.store(true, std::memory_order_release);
+  }
+  read_finished_.notify_all();
+#else
   pending.read->ready.store(true, std::memory_order_release);
+#endif
 }
 
 void NativeTextureDiskCache::DoWrite(PendingWrite& write) {

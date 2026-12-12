@@ -15,6 +15,7 @@
 #include <rex/cvar.h>
 #include <rex/diagnostics/policy.h>
 #include <rex/logging.h>
+#include <rex/platform.h>
 #include <rex/ui/vulkan/immediate_drawer.h>
 #include <rex/ui/vulkan/presenter.h>
 #include <rex/ui/vulkan/provider.h>
@@ -49,6 +50,13 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
                                                        const bool with_presentation,
                                                        const bool with_native_shader_support,
                                                        const bool with_dynamic_rendering) {
+  // Xcompiler (2026-12-09): one attempt with the loader VulkanInstance::Create picks. On Android
+  // that is Turnip or an imported driver (PanVK on a Mali, RADV on a Samsung Xclipse) when
+  // runtime/os/vk_driver.cpp chose one. Such a driver can load and still give no device the
+  // renderer can use (RADV unable to open the GPU from an app, PanVK on a Mali it does not know,
+  // Turnip on an Adreno it does not support): before, the screen then stayed black. Now the
+  // phone's own driver gets a second attempt.
+  auto create_once = [&]() -> std::unique_ptr<VulkanProvider> {
   std::unique_ptr<VulkanProvider> provider(new VulkanProvider());
 
   const bool enable_validation =
@@ -161,6 +169,29 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
     }
   }
 
+  return provider;
+  };
+
+  std::unique_ptr<VulkanProvider> provider = create_once();
+#if REX_PLATFORM_ANDROID
+  if (!provider && VulkanInstance::LastCreateUsedAlternativeLoader()) {
+    REXLOG_ERROR(
+        "vk-driver: the chosen driver (Turnip, PanVK or RADV) gave no Vulkan device the renderer "
+        "can use; trying the phone's own Vulkan driver");
+    VulkanInstance::ForceSystemLoader();
+    provider = create_once();
+    REXLOG_WARN("vk-driver: phone's own Vulkan driver {}",
+                provider ? "runs the renderer (fallback)" : "cannot run the renderer either");
+  } else if (!provider && VulkanInstance::ForceFallbackLoader()) {
+    // The phone's own driver was used (Qualcomm's on an Adreno, which passed gpu_probe.cpp's
+    // questions) and failed anyway: Turnip gets a second attempt.
+    REXLOG_ERROR("vk-driver: the phone's own driver gave no Vulkan device the renderer can use; "
+                 "trying Turnip");
+    provider = create_once();
+    REXLOG_WARN("vk-driver: Turnip {}",
+                provider ? "runs the renderer (fallback)" : "cannot run the renderer either");
+  }
+#endif
   return provider;
 }
 

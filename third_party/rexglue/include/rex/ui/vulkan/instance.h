@@ -27,6 +27,16 @@ class VulkanInstance {
  public:
   static std::unique_ptr<VulkanInstance> Create(bool with_surface, bool try_enable_validation);
 
+  // Android (Xcompiler, 2026-12-09): whether the last Create took its loader from
+  // xport_open_vulkan_loader (runtime/os/vk_driver.cpp: Turnip, or an imported PanVK / RADV)
+  // instead of the phone's libvulkan.so; and making the next Create take the phone's.
+  // VulkanProvider::Create falls back to the phone's driver with them.
+  static bool LastCreateUsedAlternativeLoader();
+  static void ForceSystemLoader();
+  // The other direction: the next Create takes xport_open_vulkan_fallback_loader's loader
+  // (Turnip on an Adreno whose own driver failed). False if there is none to try.
+  static bool ForceFallbackLoader();
+
   VulkanInstance(const VulkanInstance&) = delete;
   VulkanInstance& operator=(const VulkanInstance&) = delete;
   VulkanInstance(VulkanInstance&&) = delete;

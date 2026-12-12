@@ -45,7 +45,20 @@ namespace game
         // desenfoque"): with it a loading frame took ~77 ms of GPU (~12 fps) even after rend67, without
         // it ~28 ms, and the game loads at the pace of its frames. The live file can set the cvar back
         // ("cvar xnative_skip_pixel_shaders=0000000000000000" draws it again).
+#if defined(__ANDROID__)
+        // Xcompiler (2026-12-12, GPU audit): Halo 4 runs its own FXAA every frame (FXAA 3.11 for
+        // the 360: ps 30D9E8685E137437 reads the resolved 1280x720 image with exponent biases 0,
+        // -1 and -2, bugs/22 cmd 323-324), before the HUD. The port's present-time FXAA (Android
+        // default "fxaa", hdr_present_ps.glsl) filtered that image a second time, HUD included
+        // (~1.4 ms GPU on the Mali, 2026-12-07). The console showed the game's FXAA only. Live A/B:
+        // "cvar xnative_anti_aliasing=fxaa" in xnative_skip.txt turns it back on. PC unchanged.
+        // Unified: without it a plain "off" falls back to the legacy xnative_msaa (default 4x) and
+        // the scene was drawn with MSAA 4x (measured on the POCO 12-12 17:50, AAPolicy line).
+        return "xnative_skip_pixel_shaders=55F63E3AA294D3D0,xnative_anti_aliasing_unified=true,"
+               "xnative_anti_aliasing=off";
+#else
         return "xnative_skip_pixel_shaders=55F63E3AA294D3D0";
+#endif
     }
 
     bool PauseMenuOpen()

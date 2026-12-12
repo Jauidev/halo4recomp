@@ -1,7 +1,7 @@
 // the Vulkan loader on Android. Since 0.7.0D there is one APK for every GPU: it carries
 // Mesa's Turnip as libvulkan_turnip.so (Vulkan 1.3 on a6xx, the A610 included) and libadrenotools'
 // hook libraries, and the launcher (launcher_ui.cpp) lets an Adreno phone pick its driver. The
-// Redmi's own driver (Adreno 610, 2026-10-29) exposes Vulkan 1.1 without shaderInt64,
+// A Redmi's own driver (Adreno 610, 2026-10-29) exposes Vulkan 1.1 without shaderInt64,
 // descriptor indexing or dynamic rendering, so the native renderer refused the device and the
 // screen stayed black. adrenotools opens a private copy of the system libvulkan.so whose driver
 // load is redirected to Turnip (or an imported driver); ReXGlue's VulkanInstance takes that handle
@@ -239,6 +239,30 @@ extern "C" void* xport_open_vulkan_loader()
             forced.driver == 't' ? " (files/vk_driver = turnip)" : "");
     else
         LOGFN_WARNING("vk-driver: adrenotools could not open libvulkan.so with {}; the phone's own driver instead", TURNIP);
+    return loader;
+}
+
+// Xcompiler (2026-12-09): the second attempt VulkanProvider::Create makes when the phone's own
+// driver was used and gave no device the renderer can run on: Turnip on an Adreno. The probe
+// (gpu_probe.cpp) only asks the driver what it offers; Qualcomm's can pass it and still fail
+// later (vkCreateDevice, a requirement the probe does not ask). Null when there is no Adreno,
+// no Turnip in the APK, or files/vk_driver asks for the phone's driver.
+extern "C" void* xport_open_vulkan_fallback_loader()
+{
+    if (access("/dev/kgsl-3d0", F_OK) != 0)
+        return nullptr;
+    const std::string libraryDir = NativeLibraryDir();
+    if (libraryDir.empty() || access((libraryDir + TURNIP).c_str(), R_OK) != 0)
+        return nullptr;
+    if (ForcedDriver().driver == 's')
+        return nullptr;
+    NoConformance();
+    void* loader = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr,
+        libraryDir.c_str(), libraryDir.c_str(), TURNIP, nullptr, nullptr);
+    if (loader)
+        LOGFN("vk-driver: fallback to Turnip ({}) through adrenotools", libraryDir + TURNIP);
+    else
+        LOGFN_WARNING("vk-driver: fallback to Turnip failed: adrenotools could not open {}", TURNIP);
     return loader;
 }
 #endif

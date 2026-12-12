@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -50,6 +51,9 @@ class NativeTextureDiskCache {
     // ms GPU frames) though cached (rend28, xport-texkey reason=read-late).
     const uint8_t* mapped = nullptr;
     size_t mapped_size = 0;
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+    uint64_t warm_ticket = 0;  // 0 when no request was admitted
+#endif
     Key key{};
   };
 
@@ -69,6 +73,9 @@ class NativeTextureDiskCache {
   void Store(const Key& key, std::vector<uint8_t> data);
   // A mapped read: whether all its pages are in memory now (mincore; does not block on the storage).
   bool Resident(const Read& read) const;
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+  void WaitForRead(const Read& read, std::chrono::steady_clock::time_point deadline);
+#endif
   // A mapped read: checks its record header and copies its bytes to `out` (faulting in what is not
   // in memory yet). False, and the record dropped, when the header is not this key's.
   bool CopyMapped(const Read& read, void* out);
@@ -118,7 +125,7 @@ class NativeTextureDiskCache {
   // record's pages into memory (MADV_WILLNEED only asks), so the recorder copies resident pages
   // instead of waiting for them or faulting them in.
   void WarmMain();
-  void QueueWarm(uint64_t first, uint64_t last);
+  void QueueWarm(uint64_t first, uint64_t last, Read& read);
   void DoRead(PendingRead& read);
   void DoWrite(PendingWrite& write);
   void SyncAndPublish();
@@ -160,6 +167,11 @@ class NativeTextureDiskCache {
   // warm_mutex_; bounded, a full queue drops the range (the recorder faults it in as before).
   std::mutex warm_mutex_;
   std::condition_variable warm_wake_;
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+  // The single warm worker completes admitted ranges in FIFO order.
+  std::condition_variable read_finished_;
+  uint64_t warm_issued_ = 0, warm_finished_ = 0;
+#endif
   std::deque<std::pair<uint64_t, uint64_t>> warm_ranges_;
   uint64_t warm_queued_bytes_ = 0;
   bool warm_stop_ = false;

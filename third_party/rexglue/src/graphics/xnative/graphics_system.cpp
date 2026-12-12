@@ -132,6 +132,12 @@
 #include "native_pipeline_policy.h"
 #include "native_pipeline_compiler.h"
 #include "native_pipeline_recipe.h"
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+#define XNATIVE_H4_MOBILE 1
+#include "native_mobile_replay.h"
+#else
+#define XNATIVE_H4_MOBILE 0
+#endif
 #ifdef __ANDROID__
 #include <sys/resource.h>
 #include <unistd.h>
@@ -284,7 +290,7 @@ REXCVAR_DEFINE_BOOL(xnative_buffer_validation_per_frame, true, "Xcompiler/Graphi
 // Xcompiler (Halo 4, 2026-11-27, PLAN_RENDER.md fase 2): reuse, within one frame, a texture stage's
 // capture and the shaders' texture usage when the draw's inputs repeat an earlier capture's
 // (capture_reuse_textures_, capture_reuse_shaders_). On by default since 2026-11-27 (seen right on
-// the phone with it switched on live); it can be switched off live.
+// the phone with it switched on live); off again live with the live file.
 REXCVAR_DEFINE_BOOL(xnative_capture_reuse, true, "Xcompiler/Graphics/Native Renderer",
                     "Reuse a texture stage capture and the shader texture usage repeated within a "
                     "frame");
@@ -407,7 +413,7 @@ REXCVAR_DEFINE_UINT32(xnative_transcode_budget_blocks, 0, "Xcompiler/Graphics/Na
 // changes for the same texture, so the cache cannot find it again.
 // Xcompiler (Halo 4, 2026-11-29, audit): off for Halo 4 since the key was fixed (rend28-30). On,
 // the capture also hashed each new texture's real blocks again (4 MB for a 2048x2048 DXT5) for the
-// line alone. Live: "cvar xnative_texture_key_log=true".
+// line alone. Live: "cvar xnative_texture_key_log=true" (xport-texkey lines).
 REXCVAR_DEFINE_BOOL(xnative_texture_key_log, XPORT_TITLE_ID != 0x4D530919, "Xcompiler/Diagnostics",
                     "Log each ETC2/EAC texture's disk key and real-blocks hash (xport-texkey)");
 // Xcompiler (Halo 4, 2026-11-29, audit): the TEMP pipeline stall telemetry ran on the render worker
@@ -425,6 +431,30 @@ REXCVAR_DEFINE_UINT32(xnative_transcode_promotions, 2, "Xcompiler/Graphics/Nativ
                       "Provisional R8G8B8A8 decodes sent back to capture per frame to become ETC2 "
                       "(xnative_transcode_budget_blocks)")
     .range(0, 64);
+// Xcompiler (Halo 4 Android, 2026-12-12, GPU audit): with xnative_transcode_budget_blocks at 0 the
+// budget follows the GPU instead of a fixed number. The frame's measured GPU time
+// (NativeFrameGpuTimer, the one ADPF gets; smoothed) is compared with the frame target
+// (1 / xport_frame_limit, 30 FPS when unset): well under it the budget grows, near it the budget
+// halves. While the GPU is over target a texture larger than 4x the budget is not let through as
+// the frame's first either (it is decoded provisionally until there is room); disk-cache hits never
+// count. Provisional R8G8B8A8 decodes take 4-8x the memory of ETC2: past
+// xnative_transcode_provisional_mb of them every transcode goes through at once, and they are
+// only sent back for ETC2 when the GPU has room (no decode -> recapture -> decode again loops).
+// Only the Mali-style ETC2/EAC transcodes (decode modes 6-12) are budgeted: GPUs with BC (Adreno,
+// Xclipse, desktop) and the cheap ASTC translations never reach it. Live A/B: "cvar
+// xnative_transcode_budget_auto=false" (transcode every new texture at once, as before).
+REXCVAR_DEFINE_BOOL(xnative_transcode_budget_auto, REX_PLATFORM_ANDROID && XPORT_TITLE_ID == 0x4D530919,
+                    "Xcompiler/Graphics/Native Renderer",
+                    "With xnative_transcode_budget_blocks 0: an ETC2 transcode budget per frame that "
+                    "follows the measured GPU frame time");
+REXCVAR_DEFINE_UINT32(xnative_transcode_provisional_mb, 192, "Xcompiler/Graphics/Native Renderer",
+                      "Provisional R8G8B8A8 decodes kept at most (MB) before new textures are "
+                      "transcoded at once whatever the budget (xnative_transcode_budget_auto)")
+    .range(16, 2048);
+// xnative_transcode_budget_auto: the GPU time of the last completed frame (NativeFrameGpuTimer;
+// written by the recorder, read by the capture). 0 = not measured (no timestamps / no ADPF).
+static std::atomic<uint64_t> g_transcode_frame_gpu_ns{0};
+
 // Xcompiler (Halo 4, 2026-11-29): the phone's native heap held 1.1 GB, 600 MB of it in swap, and
 // another app asking for memory sent the game into thousands of page faults per second (11-18
 // FPS). Shader memory the game never reads: the pixel shaders' 4-8 variant modules made at
@@ -438,7 +468,7 @@ REXCVAR_DEFINE_BOOL(xnative_lazy_shader_variants, XPORT_TITLE_ID == 0x4D530919,
                     "compressed (less native heap)");
 // Xcompiler (2026-11-29, audit): off by default. Each line runs on XpRecorder and walks every
 // texture under texture_resource_mutex_ (the lock RENDER captures with): a hitch of its own every
-// 10 s. A capture turns it on (10) for its own length.
+// 10 s. A capture can turn it on (10) for its duration only.
 REXCVAR_DEFINE_UINT32(xport_heap_log_seconds, 0, "Xcompiler/Diagnostics",
                       "Seconds between xport-heap lines (native heap, process memory and the "
                       "renderer's memory by category); 0 = off");
@@ -497,6 +527,10 @@ REXCVAR_DEFINE_BOOL(xnative_tess_dense_vertices, true, "Xcompiler/Graphics/Nativ
 REXCVAR_DEFINE_BOOL(xnative_tess_guest_cull, true, "Xcompiler/Graphics/Native Renderer",
                     "Cull tessellated patch sub-triangles with the guest's cull mode, as the "
                     "console and Xenia do (false draws both faces, as before 2026-11-08)");
+REXCVAR_DEFINE_BOOL(xnative_halo4_bloom, false, "Xcompiler/Graphics/Native Renderer",
+                    "Halo 4: add the bloom (stage 2 of the final composite, PS 843D8E3785C95C48) "
+                    "to the scene; false (the user's choice, 2026-12-10) leaves it out, the "
+                    "light glowed white over every map");
 REXCVAR_DEFINE_BOOL(xnative_halo_motion_blur, true, "Xcompiler/Graphics/Native Renderer",
                     "Halo 3: draw the camera motion blur pass (PS E56EEB85402FAF26); false "
                     "leaves it out (a test switch: the pass matches the console)");
@@ -972,7 +1006,12 @@ static std::vector<std::array<float, 4>> BugRegions() {
 // rend51 (2026-12-06): a title occlusion query no draw reached (its test shape took another
 // path) is answered visible (100 samples), as the fake GPU did. On: answered hidden (0), live, to
 // see what the title then stops drawing and how many draws that saves.
-REXCVAR_DEFINE_BOOL(xnative_occlusion_empty_hidden, false, "Xcompiler/Graphics/Native Renderer",
+// Xcompiler (Halo 4, 2026-12-09, "que inviertas la oclusion"): on by default. A query with no draw
+// passes 0 samples on the console's GPU, so hidden is what the title sees there. Answered visible,
+// the light glows it fades by these queries were drawn at full strength: on the POCO 35871 of
+// 64253 queries (56 %) were empty, and the ship's lights showed a glare the Xbox does not have.
+// Queries whose draws failed or came late still answer visible (OcclusionQueryFlushOverdue).
+REXCVAR_DEFINE_BOOL(xnative_occlusion_empty_hidden, true, "Xcompiler/Graphics/Native Renderer",
                     "Answer the title's occlusion queries that saw no draw as hidden (0 samples) "
                     "instead of visible. Live, experimental");
 REXCVAR_DEFINE_INT32(xnative_occlusion_census_seconds, 0, "Xcompiler/Graphics/Native Renderer",
@@ -1768,6 +1807,15 @@ void LogFrameTimeline(uint32_t frame) {
 // Draws whose constants came from the worker ring, and those that did not.
 std::atomic<uint64_t> g_worker_ring_draws{0}, g_worker_ring_fallbacks{0};
 std::atomic<uint64_t> g_worker_ring_checked{0}, g_worker_ring_mismatches{0};
+// Do not instrument every Vulkan call in the mobile release. In development
+// keep the live switch, including the cost of collecting the samples.
+#if XNATIVE_H4_MOBILE && XPORT_RELEASE
+#define XNATIVE_SITE(table) ((void)0)
+#elif XNATIVE_H4_MOBILE
+#define XNATIVE_SITE(table) ((void)(REXCVAR_GET(xnative_stall_telemetry) && ++table[__LINE__]))
+#else
+#define XNATIVE_SITE(table) (++table[__LINE__])
+#endif
 // TEMP: rendering-scope breaks by source line (perf investigation).
 std::array<std::atomic<uint32_t>, 40000> g_rendering_end_sites{};
 std::array<std::atomic<uint32_t>, 40000> g_barrier_sites{};
@@ -2695,6 +2743,10 @@ constexpr uint32_t kRenderTargetOffset = DeviceOffset(12432);
 
 const ShaderCacheEntry* FindStockShaderCacheEntry(uint64_t hash) {
   hash = CanonicalShaderHash(hash);  // rex/graphics/xnative/shader_aliases.h
+  // Compiled with an older xenos_shader_common.h: translated at run time (StaleStockShader).
+  if (StaleStockShader(hash)) {
+    return nullptr;
+  }
   const ShaderCacheEntry* entry_begin = g_shaderCacheEntries;
   const ShaderCacheEntry* entry_end = entry_begin + g_shaderCacheEntryCount;
   const ShaderCacheEntry* entry = std::lower_bound(
@@ -3844,6 +3896,21 @@ std::atomic<bool> g_transcode_dxt1_to_astc{false};
 std::atomic<bool> g_decode_dxn_to_r8g8{false};
 // k_16_16 textures need R16G16_UNORM, optional in Vulkan: without it they stay unsupported.
 std::atomic<bool> g_r16g16_unorm_textures{false};
+// Xcompiler (2026-12-09): DXN and DXT5A as the BC5 / BC4 images they are (a DXN block is two BC4
+// blocks, red then green, exactly ConvertTexelDXNToR8G8's order; DXT5A one), uploaded as copied
+// blocks, on an Adreno (Qualcomm's driver or Turnip) or a Samsung Xclipse (Samsung's driver or
+// RADV, which reports AMD) that samples them. They were decoded on the CPU to R8G8 / R8 texels
+// before: twice the memory (DXN 16 -> 32 bytes, DXT5A 8 -> 16 bytes per 4x4 block) and a decode
+// per block on the capture thread. The shaders read the same values (the hardware decodes BC4 at
+// least as precisely as the 8-bit CPU decoder did). Mali keeps its EAC path. XNATIVE_BC45=0 keeps
+// the decode, =1 takes BC5 / BC4 on any GPU that samples them.
+std::atomic<bool> g_native_bc45{false};
+
+bool IsNativeBc45Format(xenos::TextureFormat base_format) {
+  return g_native_bc45.load(std::memory_order_relaxed) &&
+         (base_format == xenos::TextureFormat::k_DXN ||
+          base_format == xenos::TextureFormat::k_DXT5A);
+}
 
 bool IsDxtBlockFormat(xenos::TextureFormat base_format) {
   return base_format == xenos::TextureFormat::k_DXT1 ||
@@ -3961,12 +4028,22 @@ void ConfigureDxtDecoding(const ui::vulkan::VulkanDevice* vulkan_device) {
   const char* dxn_setting = std::getenv("XNATIVE_DXN_R8G8");
   const bool dxn_r8g8 = !supported && dxn_setting && dxn_setting[0] == '1';
   g_decode_dxn_to_r8g8.store(dxn_r8g8, std::memory_order_relaxed);
+  // (2026-12-09: these said "stay ETC2" / "stay EAC" on a GPU that samples BC too, as Turnip on
+  // the Redmi, where nothing is transcoded.)
   REXLOG_WARN("xnative: DXT1 textures {}; DXN textures {}",
-              astc_dxt1 ? "are translated to ASTC 4x4 (ETC2 RGB8A1 when a block cannot be)"
-                        : "stay ETC2",
-              dxn_r8g8 ? "are decoded to R8G8 on the GPU" : "stay EAC");
+              supported   ? "are not transcoded (BC1)"
+              : astc_dxt1 ? "are translated to ASTC 4x4 (ETC2 RGB8A1 when a block cannot be)"
+              : transcode ? "stay ETC2"
+                          : "are decoded",
+              supported  ? "are not transcoded"
+              : dxn_r8g8 ? "are decoded to R8G8 on the GPU"
+              : eac      ? "stay EAC"
+                         : "are decoded to R8G8");
   REXLOG_WARN("xnative: CTX1 and DXT5A textures {} (textureCompressionASTC_LDR={}, ASTC 4x4 {})",
-              astc ? "are translated to ASTC 4x4" : "stay EAC",
+              supported ? "are not transcoded"
+              : astc    ? "are translated to ASTC 4x4"
+              : eac     ? "stay EAC"
+                        : "are decoded",
               vulkan_device->properties().textureCompressionASTC_LDR,
               eac_usable(VK_FORMAT_ASTC_4x4_UNORM_BLOCK) ? "sampled with linear filtering"
                                                          : "not usable");
@@ -3983,6 +4060,23 @@ void ConfigureDxtDecoding(const ui::vulkan::VulkanDevice* vulkan_device) {
     }
   }
 #endif
+  {
+    // g_native_bc45: Adreno (Qualcomm 0x5143) and Xclipse (Samsung 0x144D; RADV reports AMD
+    // 0x1002) only, as asked (2026-12-09); the decision is still the device's formats.
+    const uint32_t vendor = vulkan_device->properties().vendorID;
+    const bool adreno_or_xclipse = vendor == 0x5143 || vendor == 0x144D || vendor == 0x1002;
+    const char* bc45_setting = std::getenv("XNATIVE_BC45");
+    const bool bc45_off = bc45_setting && bc45_setting[0] == '0';
+    const bool bc45_any = bc45_setting && bc45_setting[0] == '1';
+    const bool bc45 = supported && !bc45_off && (adreno_or_xclipse || bc45_any) &&
+                      vulkan_device->properties().textureCompressionBC &&
+                      eac_usable(VK_FORMAT_BC4_UNORM_BLOCK) &&
+                      eac_usable(VK_FORMAT_BC5_UNORM_BLOCK);
+    g_native_bc45.store(bc45, std::memory_order_relaxed);
+    REXLOG_WARN("xnative: DXT1-5 textures {}; DXN and DXT5A textures {} (vendor 0x{:04X})",
+                supported ? "sampled as BC1-3" : "converted (no BC sampling)",
+                bc45 ? "sampled as BC5 / BC4" : "decoded to R8G8 / R8 or transcoded", vendor);
+  }
   VkFormatProperties r16g16_unorm{};
   vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceFormatProperties(
       vulkan_device->physical_device(), VK_FORMAT_R16G16_UNORM, &r16g16_unorm);
@@ -4038,9 +4132,11 @@ VkFormat ConvertTextureFormat(xenos::TextureFormat format) {
     case xenos::TextureFormat::k_DXT4_5:
       return VK_FORMAT_BC3_UNORM_BLOCK;
     case xenos::TextureFormat::k_DXN:
-      return VK_FORMAT_R8G8_UNORM;
+      return IsNativeBc45Format(xenos::TextureFormat::k_DXN) ? VK_FORMAT_BC5_UNORM_BLOCK
+                                                             : VK_FORMAT_R8G8_UNORM;
     case xenos::TextureFormat::k_DXT5A:
-      return VK_FORMAT_R8_UNORM;
+      return IsNativeBc45Format(xenos::TextureFormat::k_DXT5A) ? VK_FORMAT_BC4_UNORM_BLOCK
+                                                               : VK_FORMAT_R8_UNORM;
     case xenos::TextureFormat::k_DXT3A:
       return VK_FORMAT_BC2_UNORM_BLOCK;
     case xenos::TextureFormat::k_CTX1:
@@ -4522,7 +4618,11 @@ struct NativeGraphicsSystem::NativePipelineCompilerState {
   std::unique_ptr<Writer> writer;
   std::mutex records_mutex;
   std::unordered_map<NativePipelineKey, NativePipelineRecipe::Snapshot, NativePipelineKeyHash> records;
+#if XNATIVE_H4_MOBILE
+  NativeMobileReplay<Record> replay;
+#else
   std::deque<Record> replay;
+#endif
   // Replay rescans only after a new shader registration, or when the last
   // pass stopped at a full compile queue (seen in the XHYN fork's notes).
   std::atomic<uint64_t> shader_generation{1};
@@ -5146,11 +5246,24 @@ thread_local const uint8_t* t_capture_device_bytes = nullptr;
 thread_local uint32_t t_capture_device = 0;
 thread_local const CaptureBufferHeader* t_capture_buffer_headers = nullptr;
 thread_local uint32_t t_capture_buffer_header_count = 0;
+#if XNATIVE_H4_MOBILE
+static_assert(kVertexStreamCount < 32);
+constexpr uint32_t kAllCaptureStreams = (1u << kVertexStreamCount) - 1;
+thread_local uint32_t t_capture_stream_mask = kAllCaptureStreams;
+thread_local uint32_t t_capture_header_cursor = 0;
+#endif
 thread_local const uint8_t* t_capture_up_bytes = nullptr;
 thread_local uint32_t t_capture_up_size = 0;
 thread_local bool t_capture_thread = false;
 
 const CaptureBufferHeader* FindCapturedBufferHeader(uint32_t handle) {
+#if XNATIVE_H4_MOBILE
+  // Both ends visit streams in increasing order and the index buffer last.
+  // Keep the search below for mismatched or missing guest objects.
+  if (t_capture_header_cursor < t_capture_buffer_header_count &&
+      t_capture_buffer_headers[t_capture_header_cursor].handle == handle)
+    return &t_capture_buffer_headers[t_capture_header_cursor++];
+#endif
   for (uint32_t index = 0; index < t_capture_buffer_header_count; ++index) {
     if (t_capture_buffer_headers[index].handle == handle) return &t_capture_buffer_headers[index];
   }
@@ -5586,6 +5699,9 @@ bool NativeGraphicsSystem::PushCaptureRecord(uint32_t title_id, uint32_t abi_ver
   state.objects.clear();
   uint32_t device = 0;
   uint32_t flags = present ? kCaptureRecordPresent : 0u;
+#if XNATIVE_H4_MOBILE
+  uint32_t stream_mask = kAllCaptureStreams;
+#endif
   const uint8_t* live = nullptr;
   if (sized && (draw || header.type == CommandType::kClear)) {
     device = CommandDevice(header.type, inner);
@@ -5664,7 +5780,11 @@ bool NativeGraphicsSystem::PushCaptureRecord(uint32_t title_id, uint32_t abi_ver
       };
       const std::span<const uint8_t> live_state(live, xd3d::kDeviceSize);
       for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
-        add_header(LoadGuestWord(live_state, kStreamBufferBase + stream * sizeof(uint32_t)));
+        const uint32_t handle = LoadGuestWord(live_state, kStreamBufferBase + stream * sizeof(uint32_t));
+#if XNATIVE_H4_MOBILE
+        if (!handle) stream_mask &= ~(1u << stream);
+#endif
+        add_header(handle);
       }
       if (header.type == CommandType::kDrawIndexedPrimitive) {
         add_header(LoadGuestWord(live_state, kIndexBufferOffset));
@@ -5759,6 +5879,9 @@ bool NativeGraphicsSystem::PushCaptureRecord(uint32_t title_id, uint32_t abi_ver
   record->block_count = uint16_t(block_count);
   record->buffer_header_count = uint16_t(header_count);
   record->object_count = uint32_t(object_count);
+#if XNATIVE_H4_MOBILE
+  record->reserved[0] = stream_mask;
+#endif
   uint8_t* cursor = out + sizeof(CaptureRecord);
   std::memcpy(cursor, command, command_size);
   cursor += CaptureAlign(command_size);
@@ -5771,7 +5894,9 @@ bool NativeGraphicsSystem::PushCaptureRecord(uint32_t title_id, uint32_t abi_ver
                   kCaptureBlockBytes);
       cursor += kCaptureBlockBytes;
     }
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
     state.block_bytes.fetch_add(block_count * kCaptureBlockBytes, std::memory_order_relaxed);
+#endif
   }
   if (header_count) {
     std::memcpy(cursor, state.headers.data(), header_count * sizeof(CaptureBufferHeader));
@@ -5879,6 +6004,10 @@ void NativeGraphicsSystem::CaptureThreadMain() {
       t_capture_device_bytes = cached_copy;
       t_capture_objects = state.object_copies.data();
     }
+#if XNATIVE_H4_MOBILE
+    t_capture_stream_mask = record->reserved[0];
+    t_capture_header_cursor = 0;
+#endif
     t_capture_buffer_headers = headers;
     t_capture_buffer_header_count = record->buffer_header_count;
     if (record->flags & kCaptureRecordUp) {
@@ -5890,6 +6019,9 @@ void NativeGraphicsSystem::CaptureThreadMain() {
     t_capture_device_bytes = nullptr;
     t_capture_device = 0;
     t_capture_objects = nullptr;
+#if XNATIVE_H4_MOBILE
+    t_capture_stream_mask = kAllCaptureStreams;
+#endif
     t_capture_buffer_headers = nullptr;
     t_capture_buffer_header_count = 0;
     t_capture_up_bytes = nullptr;
@@ -6013,21 +6145,20 @@ bool NativeGraphicsSystem::SubmitTitleCommandCapture(uint32_t title_id, uint32_t
     CheckCommandHolds(native_command, true);
   }
   const bool deferred_payload = deferred_up_payload_.command == &native_command;
-  if (native_command.type == CommandType::kDeviceCreated ||
-             native_command.type == CommandType::kDeviceDestroyed) {
-  } else if (native_command.type == CommandType::kDrawPrimitive ||
-             native_command.type == CommandType::kDrawPrimitiveUp ||
-             native_command.type == CommandType::kDrawIndexedPrimitive) {
-    g_timeline_draws.fetch_add(1, std::memory_order_relaxed);
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
+  if (!XNATIVE_H4_MOBILE || REXCVAR_GET(xnative_frame_timeline)) {
+    if (native_command.type == CommandType::kDrawPrimitive ||
+        native_command.type == CommandType::kDrawPrimitiveUp ||
+        native_command.type == CommandType::kDrawIndexedPrimitive)
+      g_timeline_draws.fetch_add(1, std::memory_order_relaxed);
+    g_timeline_commands.fetch_add(1, std::memory_order_relaxed);
+    if (native_command.type == CommandType::kPresent && title_command_size >= sizeof(PresentCommand)) {
+      PresentCommand present{};
+      std::memcpy(&present, title_command, sizeof(present));
+      NoteFrameTimelineCounts(present.submitted_frame);
+    }
   }
-  // rend41: frame-timeline fields 8-10. Commands are captured in order (command_capture_mutex_),
-  // so the counts since the previous present are this present's frame's.
-  g_timeline_commands.fetch_add(1, std::memory_order_relaxed);
-  if (native_command.type == CommandType::kPresent && title_command_size >= sizeof(PresentCommand)) {
-    PresentCommand present{};
-    std::memcpy(&present, title_command, sizeof(present));
-    NoteFrameTimelineCounts(present.submitted_frame);
-  }
+#endif
   native_command.gpu_pass_origin = gpu_pass_origin;
 
   CommandHeader title_header{};
@@ -6984,6 +7115,7 @@ bool NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_t co
       if (!vertex_captured || !pixel_captured) {
         return reject(header.type, "constant-delta-capture");
       }
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
       // rend43: what the payloads measure and how often a buffer had to grow (the xport-capture
       // line), to check that bounded buffers do not bring back an operator new per draw.
       for (const auto& [delta, capacity_before] :
@@ -6999,6 +7131,7 @@ bool NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_t co
           g_delta_grown.fetch_add(1, std::memory_order_relaxed);
         }
       }
+#endif
       native_command.shader_constant_delta.booleans_present =
           full_semantic_capture || dirty_delta.boolean_constant_mask.Any();
       if (native_command.shader_constant_delta.booleans_present) {
@@ -7118,7 +7251,13 @@ bool NativeGraphicsSystem::ValidateAndCopyCommand(const void* command, size_t co
     }
 #endif
     // rend42 (H6): the capture's hold block owns what the command points to.
+#if XNATIVE_H4_MOBILE
+    // Null streams within the declaration still use the last buffer.
+    for (uint32_t mask = t_capture_stream_mask | ((1u << fallback_streams) - 1); mask; mask &= mask - 1) {
+      const uint32_t stream = std::countr_zero(mask);
+#else
     for (uint32_t stream = 0; stream < kVertexStreamCount; ++stream) {
+#endif
       const uint32_t handle =
           LoadGuestWord(device_state, kStreamBufferBase + stream * sizeof(uint32_t));
       if (handle) {
@@ -8830,7 +8969,7 @@ NativeGraphicsSystem::CaptureTextureResource(uint32_t handle,
   const std::array<uint32_t, 6> fetch_words = NativeTextureImageFetchKey(fetch);
   // xnative_transcode_budget_blocks: once a frame, before this frame's captures (producer only,
   // command_capture_mutex_ like the capture cache it forgets).
-  if (REXCVAR_GET(xnative_transcode_budget_blocks)) {
+  if (TranscodeBudgetActive()) {
     const uint32_t frame = g_native_memory_profile_event_frame.load(std::memory_order_relaxed);
     if (frame != provisional_promotion_frame_) {
       provisional_promotion_frame_ = frame;
@@ -8871,14 +9010,55 @@ thread_local bool t_provisional_texture_decode = false;
 thread_local bool t_dxt1_etc2_fallback = false;
 }  // namespace
 
+bool NativeGraphicsSystem::TranscodeBudgetActive() const {
+  return REXCVAR_GET(xnative_transcode_budget_blocks) != 0 ||
+         REXCVAR_GET(xnative_transcode_budget_auto);
+}
+
+// xnative_transcode_budget_auto, once a frame (texture_resource_mutex_ held).
+void NativeGraphicsSystem::UpdateAutoTranscodeBudget() {
+  constexpr uint64_t kMinBlocks = 4096;     // a 256x256 texture
+  constexpr uint64_t kMaxBlocks = 524288;   // two 2048x2048 textures
+  constexpr uint64_t kUnmeasured = 32768;   // no GPU timestamps: a fixed, moderate budget
+  const uint64_t gpu_ns = g_transcode_frame_gpu_ns.load(std::memory_order_relaxed);
+  if (!gpu_ns) {
+    transcode_auto_budget_ = kUnmeasured;
+    transcode_gpu_pressure_ = false;
+    return;
+  }
+  // Same smoothing for rises and falls: one slow frame (a burst of transcodes, a map switch)
+  // moves it a quarter of the way.
+  transcode_gpu_ema_ns_ = transcode_gpu_ema_ns_ ? (transcode_gpu_ema_ns_ * 3 + gpu_ns) / 4 : gpu_ns;
+  const uint32_t fps = rex::cvar::Query<uint32_t>("xport_frame_limit");
+  const uint64_t target_ns = 1'000'000'000ull / (fps ? fps : 30u);
+  transcode_gpu_pressure_ = transcode_gpu_ema_ns_ * 10 > target_ns * 9;  // over 90%
+  if (transcode_gpu_pressure_) {
+    transcode_auto_budget_ = std::max(kMinBlocks, transcode_auto_budget_ / 2);
+  } else if (transcode_gpu_ema_ns_ * 10 < target_ns * 7) {  // under 70%
+    transcode_auto_budget_ =
+        std::min(kMaxBlocks, transcode_auto_budget_ + transcode_auto_budget_ / 4 + 2048);
+  }
+}
+
 bool NativeGraphicsSystem::TakeTranscodeBudget(uint64_t blocks) {
-  const uint32_t budget = REXCVAR_GET(xnative_transcode_budget_blocks);
-  if (!budget) return true;
+  const uint32_t fixed_budget = REXCVAR_GET(xnative_transcode_budget_blocks);
+  const bool automatic = !fixed_budget && REXCVAR_GET(xnative_transcode_budget_auto);
+  if (!fixed_budget && !automatic) return true;
   const uint32_t frame = g_native_memory_profile_event_frame.load(std::memory_order_relaxed);
   std::lock_guard lock(texture_resource_mutex_);
   if (frame != transcode_budget_frame_) {
     transcode_budget_frame_ = frame;
     transcode_budget_spent_ = 0;
+  }
+  const uint64_t budget = automatic ? transcode_auto_budget_ : fixed_budget;
+  if (automatic) {
+    // Too much provisional R8G8B8A8 memory: no more of them, transcode at once.
+    if (provisional_bytes_ >= uint64_t(REXCVAR_GET(xnative_transcode_provisional_mb)) << 20) {
+      transcode_budget_spent_ += blocks;
+      return true;
+    }
+    // With the GPU over target, a very large texture waits even as the frame's first.
+    if (transcode_gpu_pressure_ && blocks > budget * 4) return false;
   }
   // A texture larger than the whole budget still goes through alone, as the frame's first.
   if (transcode_budget_spent_ && transcode_budget_spent_ + blocks > budget) return false;
@@ -8889,6 +9069,38 @@ bool NativeGraphicsSystem::TakeTranscodeBudget(uint64_t blocks) {
 void NativeGraphicsSystem::PromoteProvisionalTextures() {
   uint32_t promotions = REXCVAR_GET(xnative_transcode_promotions);
   std::lock_guard lock(texture_resource_mutex_);
+  if (!REXCVAR_GET(xnative_transcode_budget_blocks) && REXCVAR_GET(xnative_transcode_budget_auto)) {
+    // Once a frame (the producer's first capture of it), whether or not it transcodes.
+    UpdateAutoTranscodeBudget();
+    // The provisional memory (each handle once in the queue; drop the ones already replaced).
+    uint64_t bytes = 0;
+    for (auto queued = provisional_texture_queue_.begin();
+         queued != provisional_texture_queue_.end();) {
+      const auto entry = texture_resources_.find(*queued);
+      if (entry == texture_resources_.end() || !entry->second ||
+          !entry->second->provisional_decode) {
+        provisional_texture_handles_.erase(*queued);
+        queued = provisional_texture_queue_.erase(queued);
+        continue;
+      }
+      bytes += entry->second->converted_payload_size;
+      ++queued;
+    }
+    provisional_bytes_ = bytes;
+    // Send them back for ETC2 only with GPU room: a recapture over budget decodes again.
+    const bool over_memory =
+        bytes >= uint64_t(REXCVAR_GET(xnative_transcode_provisional_mb)) << 20;
+    const uint64_t target_ns =
+        1'000'000'000ull / std::max(1u, rex::cvar::Query<uint32_t>("xport_frame_limit") ?
+                                            rex::cvar::Query<uint32_t>("xport_frame_limit") : 30u);
+    if (over_memory) {
+      promotions = std::max(promotions, 2u);
+    } else if (transcode_gpu_pressure_) {
+      promotions = 0;
+    } else if (transcode_gpu_ema_ns_ && transcode_gpu_ema_ns_ * 10 < target_ns * 6) {
+      promotions = std::max(promotions, 6u);  // under 60% of the frame: catch up faster
+    }
+  }
   // Round robin: each handle is sent back to capture and kept in the queue until its resource is
   // no longer a provisional decode (replaced by ETC2, or released and captured anew).
   for (size_t visited = provisional_texture_queue_.size(); promotions && visited; --visited) {
@@ -8912,9 +9124,14 @@ void NativeGraphicsSystem::PromoteProvisionalTextures() {
   if (now - last_log_ns >= 10'000'000'000ull) {
     if (last_log_ns) {
       REXLOG_INFO("xport-texture-budget: in 10 s: {} decoded provisionally, {} became ETC2, {} "
-                  "recaptures still over budget; {} waiting (budget {} blocks/frame)",
+                  "recaptures still over budget; {} waiting ({:.1f} MB) (budget {} blocks/frame{}, "
+                  "gpu {:.1f} ms{})",
                   provisional_decodes_, provisional_promotions_, provisional_retries_,
-                  provisional_texture_queue_.size(), REXCVAR_GET(xnative_transcode_budget_blocks));
+                  provisional_texture_queue_.size(), double(provisional_bytes_) / 1048576.0,
+                  REXCVAR_GET(xnative_transcode_budget_blocks) ? uint64_t(REXCVAR_GET(xnative_transcode_budget_blocks))
+                                                             : transcode_auto_budget_,
+                  REXCVAR_GET(xnative_transcode_budget_blocks) ? "" : " auto",
+                  double(transcode_gpu_ema_ns_) / 1e6, transcode_gpu_pressure_ ? ", over target" : "");
     }
     provisional_decodes_ = provisional_promotions_ = provisional_retries_ = 0;
     last_log_ns = now;
@@ -9331,6 +9548,16 @@ NativeGraphicsSystem::CaptureTextureResourceUncached(
   if (!info.memory.base_address && !(info.mip_min_level > 0 && info.memory.mip_address)) {
     return reject("base-address");
   }
+  // Xcompiler (Halo 4, 2026-12-09, streaming report): the recheck signature
+  // (GuestTextureStillCaptured) is sampled here, BEFORE the guest bytes are read. It was sampled
+  // after the copy and the conversion (milliseconds for a large texture): when the game's loader
+  // was still writing a texture streamed in as the player moved, the copy held half of it while
+  // the late signature already matched the finished bytes, so the recheck never saw a change and
+  // the torn texture stayed until the next Unlock. Sampled first, a write during or after the copy
+  // changes a sampled chunk and the texture is captured again (next frame: young textures are
+  // checked every frame).
+  const uint64_t pre_copy_signature =
+      GuestTextureRecheckEnabled() ? SampleGuestTextureSignature(info) : 0;
 
   const FormatInfo* guest_format_info = info.format_info();
   const xenos::TextureFormat base_format = GetBaseFormat(info.format);
@@ -9354,6 +9581,8 @@ NativeGraphicsSystem::CaptureTextureResourceUncached(
   const bool transcode_eac = IsTranscodedEacFormat(base_format);
   // DXN decoded to R8G8 texels on the GPU (texture_detile_cs.glsl mode 16).
   const bool decode_dxn_r8g8 = IsDecodedDxnFormat(base_format);
+  // DXN / DXT5A kept as BC5 / BC4 blocks (g_native_bc45: Adreno, Xclipse): plain block copies.
+  const bool native_bc45 = IsNativeBc45Format(base_format);
   // set when a DXT1 block cannot be translated to ASTC: the capture is repeated as ETC2.
   bool dxt1_needs_etc2 = false;
   const FormatInfo* host_format_info =
@@ -9368,6 +9597,7 @@ NativeGraphicsSystem::CaptureTextureResourceUncached(
       : decode_dxt     ? FormatInfo::Get(uint32_t(xenos::TextureFormat::k_8_8_8_8))
       : base_format == xenos::TextureFormat::k_DXT3A
           ? FormatInfo::Get(uint32_t(xenos::TextureFormat::k_DXT2_3))
+      : native_bc45 ? guest_format_info
       : base_format == xenos::TextureFormat::k_CTX1 || base_format == xenos::TextureFormat::k_DXN
           ? FormatInfo::Get(uint32_t(xenos::TextureFormat::k_8_8))
       : base_format == xenos::TextureFormat::k_DXT5A
@@ -9420,8 +9650,8 @@ NativeGraphicsSystem::CaptureTextureResourceUncached(
       texture_detile_available_.load(std::memory_order_acquire) &&
       (gpu_decode_mode != 0 ||
        (base_format != xenos::TextureFormat::k_CTX1 &&
-        base_format != xenos::TextureFormat::k_DXN &&
-        base_format != xenos::TextureFormat::k_DXT5A &&
+        (native_bc45 || (base_format != xenos::TextureFormat::k_DXN &&
+                         base_format != xenos::TextureFormat::k_DXT5A)) &&
         base_format != xenos::TextureFormat::k_DXT3A && !IsDecodedDxtFormat(base_format) &&
         !transcode_etc2 &&
         guest_bytes_per_block == host_bytes_per_block && host_bytes_per_block >= 4 &&
@@ -9497,7 +9727,7 @@ NativeGraphicsSystem::CaptureTextureResourceUncached(
     const uint32_t mip_depth = is_3d ? std::max((info.depth + 1) >> mip, uint32_t(1)) : uint32_t(1);
     const TextureExtent guest_extent = info.GetMipExtent(mip, true);
     const bool convert_block_to_pixels =
-        decode_dxt || (!transcode_eac && !transcode_astc &&
+        decode_dxt || (!transcode_eac && !transcode_astc && !native_bc45 &&
                        (base_format == xenos::TextureFormat::k_CTX1 ||
                                           base_format == xenos::TextureFormat::k_DXN ||
                                           base_format == xenos::TextureFormat::k_DXT5A));
@@ -9979,7 +10209,7 @@ NativeGraphicsSystem::CaptureTextureResourceUncached(
   const uint64_t content_hash = payload_hash ^ (gpu_detile ? 0x9E3779B97F4A7C15ull : 0);
   // xnative_transcode_budget_blocks: an ETC2 transcode the disk cache cannot supply, over this
   // frame's budget, becomes a provisional decode (this capture again, with the decode modes).
-  if (disk_key && !t_provisional_texture_decode && REXCVAR_GET(xnative_transcode_budget_blocks) &&
+  if (disk_key && !t_provisional_texture_decode && TranscodeBudgetActive() &&
       !texture_disk_cache_->Contains(disk_key, converted_size)) {
     // The same ETC2 texture already captured (its CPU copy released): returned below, no transcode.
     bool unchanged = false;
@@ -10040,9 +10270,10 @@ NativeGraphicsSystem::CaptureTextureResourceUncached(
         dirty_texture_handles_.erase(handle);
       }
       if (GuestTextureRecheckEnabled()) {
-        // the same texels: bytes outside them (tile padding) changed; sample them as they are now.
+        // the same texels: bytes outside them (tile padding) changed; the samples taken before this
+        // capture read them (pre_copy_signature: a write since then is caught by the next check).
         XportAtomicRef(resource->sample_signature)
-            .store(SampleGuestTextureSignature(info), std::memory_order_relaxed);
+            .store(pre_copy_signature, std::memory_order_relaxed);
         XportAtomicRef(resource->sample_checked_frame)
             .store(g_native_memory_profile_event_frame.load(std::memory_order_relaxed) + 1,
                    std::memory_order_relaxed);
@@ -10054,7 +10285,10 @@ NativeGraphicsSystem::CaptureTextureResourceUncached(
   resource->handle = handle;
   resource->content_hash = content_hash;
   resource->generation = next_texture_generation_++;
-  g_timeline_new_textures.fetch_add(1, std::memory_order_relaxed);  // rend41: frame-timeline field 10
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
+  if (!XNATIVE_H4_MOBILE || REXCVAR_GET(xnative_frame_timeline))
+    g_timeline_new_textures.fetch_add(1, std::memory_order_relaxed);
+#endif
   resource->fetch = fetch;
   resource->info = info;
   resource->origin = NativeTextureOrigin::kGuestSnapshot;
@@ -10065,7 +10299,7 @@ NativeGraphicsSystem::CaptureTextureResourceUncached(
   resource->detile_reference = std::move(detile_reference);
   resource->mip_levels = std::move(mip_levels);
   if (GuestTextureRecheckEnabled()) {
-    resource->sample_signature = SampleGuestTextureSignature(info);
+    resource->sample_signature = pre_copy_signature;  // sampled before the copy (see above)
   }
   resource->capture_frame = g_native_memory_profile_event_frame.load(std::memory_order_relaxed) + 1;
   resource->provisional_decode = provisional_decode;
@@ -10700,7 +10934,7 @@ void NativeGraphicsSystem::RenderWorkerMain() {
           SwapAssemblyFrame();
           recording_release_effects_.swap(assembly_release_effects_);
           log_frame_batch("present", command, present.submitted_frame, queued_after_pop);
-#if REX_PLATFORM_ANDROID
+#if REX_PLATFORM_ANDROID && !(XNATIVE_H4_MOBILE && XPORT_RELEASE)
           // TEMP: pipeline stall telemetry (perf investigation). xnative_stall_telemetry.
           if (REXCVAR_GET(xnative_stall_telemetry) && ++pipeline_report_frames_ == 120) {
             const double ms_per_tick = 1000.0 / double(rex::chrono::Clock::QueryHostTickFrequency());
@@ -14300,7 +14534,7 @@ bool NativeGraphicsSystem::GetOrCreatePersistentBuffer(
     barrier.buffer = block.buffer;
     barrier.offset = VkDeviceSize(reserved.offset);
     barrier.size = size;
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 0, nullptr, 1, &barrier, 0,
                              nullptr); });
   }
@@ -20129,18 +20363,153 @@ void NativeGraphicsSystem::LoadNativePipelineRecipes() {
 // shader writes 23 outputs where Halo 3's pixel shaders read 8 on average. One copy per vertex
 // shader variant and kept-location mask, made the first time a pipeline needs it; VK_NULL_HANDLE
 // tells the caller to use the full module (nothing to strip, the copy failed, or the cvar is off).
+// Xcompiler (Halo 4, 2026-12-10): the interpolators of a (vertex, pixel) pair linked by register
+// when their semantics do not meet (ShaderInterpolators, shader_translator.h). XenosRecomp links
+// by semantic; the console's interpolators go by register. A pair does not meet when the pixel
+// shader reads (pixel_reads: its SPIR-V input locations) or declares a location the vertex shader
+// does not declare; the whole pair then goes by register: pixel interpolator (register r,
+// location L) reads the vertex shader's export r (at location V[r]), moved to L. Without the
+// pixel shader's table, the vertex shader's declared locations it does not read go, in order, to
+// the read locations nothing feeds. The other outputs keep their location, or (taken by a moved
+// one) go to a free one. `to`: a permutation of 0-23; active false: the pair meets (nearly all)
+// or nothing is known.
+namespace {
+struct InterpolatorRelink {
+  bool active = false;
+  std::array<uint8_t, 24> to{};
+  uint64_t key = 0;
+};
+
+InterpolatorRelink RelinkInterpolatorsByRegister(uint64_t vertex_hash, uint64_t pixel_hash,
+                                                 uint32_t pixel_reads) {
+  InterpolatorRelink relink;
+#if ((XPORT_TITLE_ID == 0x4D5307E6 || XPORT_TITLE_ID == 0x4D530919))
+  if (!pixel_hash) return relink;
+  ShaderInterpolators vertex, pixel;
+  const bool have_vertex = FindShaderInterpolators(vertex_hash, vertex);
+  const bool have_pixel = FindShaderInterpolators(pixel_hash, pixel);
+  if (!have_vertex) {
+    static std::atomic<uint32_t> missing_logs{0};
+    if (missing_logs.fetch_add(1, std::memory_order_relaxed) < 16) {
+      REXLOG_WARN("xnative: no interpolator table for vs={:016X} (ps={:016X}): semantics only",
+                  vertex_hash, pixel_hash);
+    }
+    return relink;
+  }
+  uint32_t vertex_mask = 0, declared_mask = 0;
+  for (uint32_t i = 0; i < vertex.count; ++i)
+    if (vertex.location[i] < 24) vertex_mask |= 1u << vertex.location[i];
+  if (have_pixel) {
+    for (uint32_t i = 0; i < pixel.count; ++i)
+      if (pixel.location[i] < 24) declared_mask |= 1u << pixel.location[i];
+  }
+  const uint32_t unfed = (pixel_reads | declared_mask) & ~vertex_mask & 0xFFFFFFu;
+  if (!unfed) return relink;
+  for (uint32_t location = 0; location < 24; ++location) relink.to[location] = uint8_t(location);
+  uint32_t assigned = 0, taken = 0;  // source locations moved, target locations filled
+  const auto link = [&](uint32_t source, uint32_t target) {
+    if (source >= 24 || target >= 24 || (assigned >> source) & 1u || (taken >> target) & 1u) return;
+    relink.to[source] = uint8_t(target);
+    assigned |= 1u << source;
+    taken |= 1u << target;
+  };
+  // By register, for the interpolators the pixel shader reads (all it declares when its reads
+  // are not known). Halo 4's ps 354A3039BC256EAE declares TEXCOORD0 (r0) and TEXCOORD1 (r1) and
+  // reads r1 alone, which must hold vs D8D00C7E98E9D81B's only export, TEXCOORD0 (pixel position
+  // in xy, uv in zw): a register 1 that no export feeds.
+  const char* how = "register";
+  if (have_pixel) {
+    for (uint32_t i = 0; i < pixel.count; ++i) {
+      const uint32_t target = pixel.location[i];
+      if (pixel_reads && (target >= 24 || !((pixel_reads >> target) & 1u))) continue;
+      if (pixel.reg[i] < vertex.count) link(vertex.location[pixel.reg[i]], target);
+    }
+  }
+  // The reads still unfed: the vertex shader's declared outputs the pixel shader does not read,
+  // in order.
+  uint32_t sources = vertex_mask & ~pixel_reads & ~assigned;
+  uint32_t targets = unfed & pixel_reads & ~taken;
+  if (sources && targets) how = taken ? "register+order" : "order";
+  while (sources && targets) {
+    link(uint32_t(std::countr_zero(sources)), uint32_t(std::countr_zero(targets)));
+    sources &= sources - 1;
+    targets &= targets - 1;
+  }
+  // The others: in place unless their location was taken, else in the free ones, in order.
+  uint32_t staying = 0;
+  for (uint32_t location = 0; location < 24; ++location)
+    if (!((assigned >> location) & 1u) && !((taken >> location) & 1u)) staying |= 1u << location;
+  uint32_t free_locations = ~(taken | staying) & 0xFFFFFFu;
+  bool identity = true;
+  for (uint32_t location = 0; location < 24; ++location) {
+    if (!((assigned >> location) & 1u) && !((staying >> location) & 1u)) {
+      if (!free_locations) return InterpolatorRelink{};
+      relink.to[location] = uint8_t(std::countr_zero(free_locations));
+      free_locations &= free_locations - 1;
+    }
+    identity &= relink.to[location] == location;
+  }
+  relink.active = !identity;
+  if (relink.active) relink.key = XXH3_64bits(relink.to.data(), relink.to.size()) | 1u;
+  static std::atomic<uint32_t> relink_logs{0};
+  if (relink_logs.fetch_add(1, std::memory_order_relaxed) < 64) {
+    std::string vertex_list, pixel_list, moves;
+    for (uint32_t i = 0; i < vertex.count; ++i)
+      vertex_list += fmt::format(" o{}={}", i, vertex.location[i]);
+    if (have_pixel) {
+      for (uint32_t i = 0; i < pixel.count; ++i)
+        pixel_list += fmt::format(" r{}={}", pixel.reg[i], pixel.location[i]);
+    } else {
+      pixel_list = " no table";
+    }
+    for (uint32_t location = 0; location < 24; ++location)
+      if (relink.to[location] != location) moves += fmt::format(" {}->{}", location, relink.to[location]);
+    REXLOG_INFO("xnative: interpolators linked by {} vs={:016X} [{} ] ps={:016X} [{} ] reads {:X}:{}",
+                how, vertex_hash, vertex_list, pixel_hash, pixel_list, pixel_reads,
+                relink.active ? moves : std::string(" none"));
+  }
+#else
+  (void)vertex_hash;
+  (void)pixel_hash;
+  (void)pixel_reads;
+#endif
+  return relink;
+}
+}  // namespace
+
 VkShaderModule NativeGraphicsSystem::StrippedVertexModule(
-    const NativeShader& shader, bool override_variant, uint64_t keep_mask,
+    const NativeShader& shader, bool override_variant, uint64_t keep_mask, uint64_t pixel_hash,
     const ui::vulkan::VulkanDevice* vulkan_device) {
-  if (!REXCVAR_GET(xnative_strip_unread_vertex_outputs) || !vulkan_device) return VK_NULL_HANDLE;
+  if (!vulkan_device) return VK_NULL_HANDLE;
   const uint32_t index = override_variant ? 1 : 0;
-  const uint64_t outputs = shader.vertex_output_locations[index];
-  if (!outputs || !shader.vertex_output_words[index]) return VK_NULL_HANDLE;
-  const uint64_t kept = outputs & keep_mask;
-  if (kept == outputs) return VK_NULL_HANDLE;
+  uint64_t outputs = shader.vertex_output_locations[index];
+  // The relink first: it moves outputs to the locations the pixel shader reads (keep_mask: its
+  // SPIR-V inputs, ~0 when not known).
+  const uint32_t pixel_reads = keep_mask == ~uint64_t(0) ? 0u : uint32_t(keep_mask & 0xFFFFFFu);
+  const InterpolatorRelink relink =
+      RelinkInterpolatorsByRegister(shader.hash, pixel_hash, pixel_reads);
+  if (!outputs || !shader.vertex_output_words[index]) {
+    if (relink.active) {
+      REXLOG_WARN("xnative: interpolators of vs={:016X}{} ps={:016X} not relinked: no copy of "
+                  "the vertex shader",
+                  shader.hash, override_variant ? " override" : "", pixel_hash);
+    }
+    return VK_NULL_HANDLE;
+  }
+  if (relink.active) {
+    uint64_t moved = outputs & ~uint64_t(0xFFFFFF);
+    for (uint32_t location = 0; location < 24; ++location)
+      if ((outputs >> location) & 1u) moved |= uint64_t(1) << relink.to[location];
+    outputs = moved;
+  }
+  const bool strip = REXCVAR_GET(xnative_strip_unread_vertex_outputs);
+  const uint64_t kept = strip ? outputs & keep_mask : outputs;
+  if (kept == outputs && !relink.active) return VK_NULL_HANDLE;
+  // Locations 0-25 (23 interpolators, 2 clip emulation ones): the relink's hash above them.
+  const uint64_t module_key = relink.active ? kept ^ (relink.key << 26) : kept;
   std::lock_guard lock(shader.stripped_vertex_mutex);
   auto& modules = shader.stripped_vertex_modules[index];
-  if (const auto found = modules.find(kept); found != modules.end()) return found->second;
+  if (const auto found = modules.find(module_key); found != modules.end()) return found->second;
   // The kept copy (xnative_lazy_shader_variants: compressed), as SPIR-V words.
   std::vector<uint32_t> spirv;
   if (shader.vertex_output_compressed[index]) {
@@ -20153,11 +20522,21 @@ VkShaderModule NativeGraphicsSystem::StrippedVertexModule(
   VkShaderModule module = VK_NULL_HANDLE;
   if (spirv.empty()) {
     REXLOG_WARN("xnative: vertex shader {:016X} copy not readable: full module", shader.hash);
-  } else if (const auto stripped = StripSpirvUnreadVertexOutputs(spirv, kept)) {
-    module = ui::vulkan::util::CreateShaderModule(vulkan_device, stripped->data(),
-                                                  stripped->size() * sizeof(uint32_t));
+  } else {
+    // RemapSpirvOutputLocations leaves the copy untouched when it fails (semantics kept).
+    if (relink.active && !RemapSpirvOutputLocations(spirv, relink.to)) {
+      REXLOG_WARN("xnative: interpolators of vs={:016X} ps={:016X} not relinked: semantics kept",
+                  shader.hash, pixel_hash);
+    }
+    if (kept == outputs) {
+      module = ui::vulkan::util::CreateShaderModule(vulkan_device, spirv.data(),
+                                                    spirv.size() * sizeof(uint32_t));
+    } else if (const auto stripped = StripSpirvUnreadVertexOutputs(spirv, kept)) {
+      module = ui::vulkan::util::CreateShaderModule(vulkan_device, stripped->data(),
+                                                    stripped->size() * sizeof(uint32_t));
+    }
   }
-  modules.emplace(kept, module);
+  modules.emplace(module_key, module);
   static std::atomic<uint32_t> copies{0}, failures{0};
   if (!module) {
     if (failures.fetch_add(1, std::memory_order_relaxed) < 8) {
@@ -20239,7 +20618,16 @@ void NativeGraphicsSystem::ReplayNativePipelineRecipes() {
   }
   const auto* device = static_cast<ui::vulkan::VulkanProvider*>(provider_.get())->vulkan_device();
   uint32_t rebased_recipes = 0;  // rend73
+#if XNATIVE_H4_MOBILE
+  for (const auto id : state.replay.Select(targeted ? &new_hashes : nullptr)) {
+    const auto* it = state.replay.Get(id);
+    if (!it) continue;
+    const auto discard = [&] { state.replay.Remove(id); };
+    const auto defer = [] {};
+#else
   for (auto it = state.replay.begin(); it != state.replay.end();) {
+    const auto discard = [&] { it = state.replay.erase(it); };
+    const auto defer = [&] { ++it; };
     if (targeted) {
       bool names_new = false;
       for (uint32_t stage = 0; stage < it->recipe.stage_count && stage < it->recipe.shaders.size();
@@ -20251,13 +20639,14 @@ void NativeGraphicsSystem::ReplayNativePipelineRecipes() {
         continue;
       }
     }
+#endif
     ++g_register_timing.replay_recipes;  // rend63's measure: recipes looked at
     if (it->key.indexed_descriptors && !native_descriptor_layouts_update_after_bind_) {
-      ++it;
+      defer();
       continue;
     }
     if (native_pipelines_.contains(it->key) || state.compiler->Contains(it->key)) {
-      it = state.replay.erase(it);
+      discard();
       continue;
     }
     NativePipelineRecipe recipe;
@@ -20286,7 +20675,7 @@ void NativeGraphicsSystem::ReplayNativePipelineRecipes() {
         std::lock_guard lock(state.records_mutex);
         state.records.erase(it->key);
       }
-      it = state.replay.erase(it);
+      discard();
       continue;
     }
     recipe.layout = it->key.indexed_descriptors || !cached_pipeline_layout_
@@ -20307,6 +20696,7 @@ void NativeGraphicsSystem::ReplayNativePipelineRecipes() {
       const NativeShader* strip_shader = nullptr;
       bool strip_override = false;
       uint64_t strip_keep = 0;
+      uint64_t strip_pixel = 0;
     } lazy;
     for (uint32_t stage = 0; stage < recipe.data.stage_count; ++stage) {
       const auto& identity = recipe.data.shaders[stage];
@@ -20362,11 +20752,11 @@ void NativeGraphicsSystem::ReplayNativePipelineRecipes() {
         std::lock_guard lock(state.records_mutex);
         state.records.erase(it->key);
       }
-      it = state.replay.erase(it);
+      discard();
       continue;
     }
     if (missing) {
-      ++it;
+      defer();
       continue;
     }
     // xnative_strip_unread_vertex_outputs: the vertex module the pipeline was created with
@@ -20379,6 +20769,8 @@ void NativeGraphicsSystem::ReplayNativePipelineRecipes() {
       lazy.strip_keep = recipe.data.stage_count > 1 && stage_shaders[1]
                             ? stage_shaders[1]->input_location_mask
                             : 0;
+      lazy.strip_pixel =
+          recipe.data.stage_count > 1 && stage_shaders[1] ? stage_shaders[1]->hash : 0;
     }
     const auto key = it->key;
     if (!state.compiler->Enqueue(key, [this, recipe, device, lazy]() mutable {
@@ -20394,7 +20786,7 @@ void NativeGraphicsSystem::ReplayNativePipelineRecipes() {
           }
           if (lazy.strip_shader) {
             if (VkShaderModule stripped = StrippedVertexModule(
-                    *lazy.strip_shader, lazy.strip_override, lazy.strip_keep, device))
+                    *lazy.strip_shader, lazy.strip_override, lazy.strip_keep, lazy.strip_pixel, device))
               recipe.modules[0] = stripped;
           }
           NotePipelineCompileBegin(recipe.data.shaders[0].title_hash, recipe.data.shaders[1].title_hash);
@@ -20429,7 +20821,7 @@ void NativeGraphicsSystem::ReplayNativePipelineRecipes() {
     // The first draw of this key compares the recipe it derives (GetOrCreateNativePipeline).
     state.unverified[key] = recipe.data;
 #endif
-    it = state.replay.erase(it);
+    discard();
   }
   if (rebased_recipes) {
     static uint64_t total_rebased = 0;
@@ -21155,7 +21547,7 @@ bool NativeGraphicsSystem::RecordNullImageInitialization(VkCommandBuffer command
     barrier.subresourceRange = ui::vulkan::util::InitializeSubresourceRange(
         VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layer_counts[index]);
   }
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr,
                            uint32_t(barriers.size()), barriers.data()); });
 
@@ -21175,7 +21567,7 @@ bool NativeGraphicsSystem::RecordNullImageInitialization(VkCommandBuffer command
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
       nullptr, uint32_t(barriers.size()), barriers.data()); });
@@ -21211,6 +21603,21 @@ NativeGraphicsSystem::QueryNativeTextureHeapBudgets() const {
   for (uint32_t heap = 0; heap < result.heap_count; ++heap) {
     result.usage[heap] = budget_properties.heapUsage[heap];
     result.budget[heap] = budget_properties.heapBudget[heap];
+    // Xcompiler (2026-12-09; the quirk is documented by resident-evil-2-android, MIT): Qualcomm's
+    // Adreno drivers advertise VK_EXT_memory_budget but can report a heap budget of 0. Taken as
+    // it is, every heap with textures is over budget forever: constant texture pressure, images
+    // evicted as soon as they age and captured again. A budget of 0, or past the heap's size,
+    // becomes 80 % of the heap, as the Vulkan Memory Allocator does for the same drivers.
+    const VkDeviceSize heap_size = memory_properties.memoryProperties.memoryHeaps[heap].size;
+    if (heap_size && (!result.budget[heap] || result.budget[heap] > heap_size)) {
+      static std::atomic<bool> logged{false};
+      if (!logged.exchange(true, std::memory_order_relaxed)) {
+        REXLOG_WARN("xnative: the driver reports a memory budget of {} MB for heap {} of {} MB; "
+                    "using 80 % of the heap",
+                    result.budget[heap] >> 20, heap, heap_size >> 20);
+      }
+      result.budget[heap] = heap_size / 10 * 8;
+    }
   }
   return result;
 }
@@ -21458,6 +21865,13 @@ bool NativeGraphicsSystem::ReleaseRetiredTextureImages(bool drain_all) {
           g_retire_pooled.exchange(0, std::memory_order_relaxed),
           g_retire_reclaimer.exchange(0, std::memory_order_relaxed),
           g_retire_inline.exchange(0, std::memory_order_relaxed));
+      // Xcompiler (2026-12-09): the tile write-backs xnative_store_op_none saves (Adreno and Mali
+      // keep each attachment in tile memory; STORE_OP_NONE skips writing it back), counted since
+      // Halo 3 but never reported.
+      REXLOG_INFO("xport-tbdr: in 10 s: {} attachments not written back (STORE_OP_NONE), {} scopes "
+                  "ended early by a write the prediction missed",
+                  g_store_none_attachments.exchange(0, std::memory_order_relaxed),
+                  g_store_none_splits.exchange(0, std::memory_order_relaxed));
       // rend41: what was destroyed (origin, size), why it missed the pool, and the pool's reuses.
       static uint64_t last_reuses = 0;
       const uint64_t reuses = texture_allocation_reuses_ - last_reuses;
@@ -21793,7 +22207,7 @@ void NativeGraphicsSystem::FlushTextureUploads(VkCommandBuffer command_buffer,
       [&](VkPipelineStageFlags source, VkPipelineStageFlags destination,
           std::span<const VkImageMemoryBarrier> barriers) {
         profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] {
-          (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, source, destination, 0, 0, nullptr,
+          (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, source, destination, 0, 0, nullptr,
                                    0, nullptr, uint32_t(barriers.size()), barriers.data());
         });
       },
@@ -22122,6 +22536,31 @@ NativeGraphicsSystem::NativeTextureImage* NativeGraphicsSystem::GetOrCreateTextu
     const auto read_begin = std::chrono::steady_clock::now();
     const bool resident_at_start =
         mapped_read && !texture->detile_jobs.empty() && read_arrived();
+#if XNATIVE_H4_MOBILE
+    // One residency check per mapped read. Wait for the worker rather than
+    // polling mincore repeatedly. Late mapped records still use CopyMapped.
+    if (!texture->detile_jobs.empty() && disk_read && texture_disk_cache_ &&
+        !(mapped_read ? resident_at_start : read_arrived())) {
+      static thread_local uint32_t wait_frame = 0;
+      static thread_local std::chrono::nanoseconds mapped_limit{}, waited{};
+      static thread_local bool initialized = false;
+      if (!initialized || wait_frame != active_texture_frame_) {
+        initialized = true;
+        wait_frame = active_texture_frame_;
+        waited = {};
+        const auto fps = rex::cvar::Query<uint32_t>("xport_frame_limit");
+        mapped_limit = std::chrono::nanoseconds(std::min(4000000u, 125000000u / (fps ? fps : 60u)));
+      }
+      // Charge both read types to one frame budget. Only unmapped reads,
+      // which have no direct copy fallback, can use the full 12 ms.
+      const auto limit = mapped_read ? mapped_limit : std::chrono::milliseconds(12);
+      if (waited < limit) {
+        const auto start = std::chrono::steady_clock::now();
+        texture_disk_cache_->WaitForRead(*disk_read, start + (limit - waited));
+        waited += std::chrono::steady_clock::now() - start;
+      }
+    }
+#else
     if (!texture->detile_jobs.empty() && disk_read && !resident_at_start && !read_arrived()) {
       static uint32_t wait_frame = UINT32_MAX;
       static uint64_t waited_ns = 0;
@@ -22142,6 +22581,7 @@ NativeGraphicsSystem::NativeTextureImage* NativeGraphicsSystem::GetOrCreateTextu
                                 std::chrono::steady_clock::now() - wait_begin)
                                 .count());
     }
+#endif
     bool from_cache = false;
     if (!texture->detile_jobs.empty() && disk_read) {
       if (mapped_read) {
@@ -22347,7 +22787,7 @@ NativeGraphicsSystem::NativeTextureImage* NativeGraphicsSystem::GetOrCreateTextu
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image->resource.image;
     barrier.subresourceRange = initialization_range;
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
                              &barrier); });
 
@@ -22367,7 +22807,7 @@ NativeGraphicsSystem::NativeTextureImage* NativeGraphicsSystem::GetOrCreateTextu
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
         command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
         0, nullptr, 1, &barrier); });
@@ -23912,6 +24352,13 @@ void NativeGraphicsSystem::ReleaseUnusedBufferResources(uint32_t submitted_frame
     uint64_t bytes = resource.payload.capacity();
     bytes += resource.host_index16_payload.capacity();
     bytes += resource.host_index32_payload.capacity();
+#if XNATIVE_H4_MOBILE
+    // Recorder-owned map. The worker publishes the vector with a release store.
+    for (const auto& [key, range] : resource.vertex_cache_ranges) {
+      if (range->state.load(std::memory_order_acquire) != NativeVertexCacheRange::kPending)
+        bytes += range->indices.capacity();
+    }
+#endif
     for (const NativeBufferResource::ConvertedVertexPayload& converted :
          resource.converted_vertex_payloads) {
       bytes += converted.payload.capacity();
@@ -24841,7 +25288,7 @@ bool NativeGraphicsSystem::TransitionRenderingTarget(VkCommandBuffer command_buf
       batched_sources |= source_synchronization.stages;
       batched_destinations |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     } else {
-      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, source_synchronization.stages,
+      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, source_synchronization.stages,
                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0,
                                nullptr, 1, &barrier); });
     }
@@ -24871,7 +25318,7 @@ bool NativeGraphicsSystem::TransitionRenderingTarget(VkCommandBuffer command_buf
       batched_destinations |=
           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     } else {
-      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
           command_buffer, source_synchronization.stages,
           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, 0,
           0, nullptr, 0, nullptr, 1, &barrier); });
@@ -24879,7 +25326,7 @@ bool NativeGraphicsSystem::TransitionRenderingTarget(VkCommandBuffer command_buf
     image.layout = barrier.newLayout;
   }
   if (batched_count) {
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
         command_buffer, batched_sources, batched_destinations, 0, 0, nullptr, 0, nullptr,
         batched_count, batched.data()); });
   }
@@ -26195,7 +26642,8 @@ VkPipeline NativeGraphicsSystem::GetOrCreatePipeline(
     const bool title_fragment = pixel_shader_resource && shader_stage_count == 2;
     const uint64_t keep = title_fragment ? pixel_shader_resource->input_location_mask : 0;
     if (VkShaderModule stripped = StrippedVertexModule(
-            *state.vertex_shader_resource, selected_vertex.override_selected, keep, vulkan_device))
+            *state.vertex_shader_resource, selected_vertex.override_selected, keep,
+            title_fragment ? pixel_shader_resource->hash : 0, vulkan_device))
       shader_stages[0].module = stripped;
   }
 
@@ -26865,8 +27313,10 @@ bool NativeGraphicsSystem::BindCommonDrawState(
   const bool ring_constants =
       command.worker_vertex_constants_offset && command.worker_pixel_constants_offset &&
       command.worker_ring_serial == recording_ring_serial_ && worker_ring_valid_.load(std::memory_order_acquire) && worker_constant_ring_.buffer;
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
   (ring_constants ? g_worker_ring_draws : g_worker_ring_fallbacks)
       .fetch_add(1, std::memory_order_relaxed);
+#endif
   if (ring_constants) {
     const auto ring_allocation = [&](uint32_t offset, NativeUploadAllocation& allocation) {
       allocation.buffer = worker_constant_ring_.buffer;
@@ -27009,7 +27459,15 @@ bool NativeGraphicsSystem::BindCommonDrawState(
     // Xcompiler (Halo 4, 2026-11-25): bits 18-23, the stage's own fetch constant exp_adjust
     // (xenosGammaFetch scales the fetched value by 2^exp). Halo 4's FXAA binds its input with 0,
     // -1 and -2 (edges glowed cyan unscaled), and other passes fetch with +3.
-    if (const int32_t exp_adjust = int32_t(fetch.exp_adjust); exp_adjust != 0) {
+    int32_t exp_adjust = int32_t(fetch.exp_adjust);
+    // Xcompiler (Halo 4, 2026-12-10): bloom off. The final composite adds its stage 2 (the
+    // 320x184 bloom, fetched at +3) to the scene; -32 scales it by 2^-32, nothing left of it. The
+    // bloom texture itself is still made: the auto exposure and the radar read it.
+    if (stage == 2 && pixel_shader && pixel_shader->hash == 0x843D8E3785C95C48ull &&
+        !REXCVAR_GET(xnative_halo4_bloom)) {
+      exp_adjust = -32;
+    }
+    if (exp_adjust != 0) {
       shared_key.sampler_descriptor_indices[stage] |= (uint32_t(exp_adjust) & 0x3Fu) << 18;
     }
 #endif
@@ -27026,6 +27484,16 @@ bool NativeGraphicsSystem::BindCommonDrawState(
         shared_key.sampler_descriptor_indices[stage] |= 0x10000000u;
       } else if (dimension == xenos::DataDimension::k3D) {
         shared_key.sampler_descriptor_indices[stage] |= 0x20000000u;
+      }
+      // Xcompiler (Halo 4, 2026-12-10): bit 30, a stacked texture whose slices are point-filtered
+      // (the fetch constant's vol_mag/vol_min filters): the fetch reads the one slice the Z
+      // coordinate falls in, floor(z * slices + offset). Halo 4's per-vertex light (stage 23, a
+      // 1024x656 k_5_6_5 with 5 slices, VS 36703A3DC2860090 of the far rock LODs) reads slice 2
+      // with z = 0 and offset 2; the blend between slices made it half slice 1, half slice 2, and
+      // the far rocks burnt white while the near ones (lightmapped, PS 137F65A3C839D43F) did not.
+      if (dimension == xenos::DataDimension::k2DOrStacked && texture->info.is_stacked &&
+          !fetch.vol_mag_filter && !fetch.vol_min_filter) {
+        shared_key.sampler_descriptor_indices[stage] |= 0x40000000u;
       }
     }
 #endif
@@ -29196,8 +29664,10 @@ bool NativeGraphicsSystem::RecordIndexedPrimitive(VkCommandBuffer command_buffer
         monotonic_depth && stencil_ok &&
         (fixed.depth_write_enable || !fixed.color_write_mask) &&
         !NativeBlendEnableMask(fixed.blend_controls, 0xFu);
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
     ++g_vertex_cache_draws[order_independent ? 1 : 0];
     g_vertex_cache_indices[order_independent ? 1 : 0] += host_index_count;
+#endif
     if (order_independent) {
       auto& ranges = command.index_buffer->vertex_cache_ranges;
       const uint64_t range_key = uint64_t(draw.start_index) << 32 | draw.index_count;
@@ -29245,7 +29715,9 @@ bool NativeGraphicsSystem::RecordIndexedPrimitive(VkCommandBuffer command_buffer
         }
         if (reordered_ready) {
           selected_index_bytes = reordered->data();
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
           g_vertex_cache_reordered_draws.fetch_add(1, std::memory_order_relaxed);
+#endif
           host_start_index = 0;
           host_index_buffer = reordered_allocation.buffer;
           host_index_offset = reordered_allocation.offset;
@@ -29932,7 +30404,7 @@ bool NativeGraphicsSystem::RecordStackedViewCopy(VkCommandBuffer command_buffer,
   barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
   barriers[1].subresourceRange =
       ui::vulkan::util::InitializeSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers);
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
       nullptr, 0, nullptr, uint32_t(barriers.size()), barriers.data()); });
   std::vector<VkImageCopy> regions(layers);
@@ -29943,7 +30415,7 @@ bool NativeGraphicsSystem::RecordStackedViewCopy(VkCommandBuffer command_buffer,
     region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
     region.extent = {destination.width, destination.height, 1};
   }
-  profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return (++g_resolve_sites[__LINE__], dfn.vkCmdCopyImage)(
+  profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdCopyImage)(
       command_buffer, source.resource.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
       destination.resource.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, layers, regions.data()); });
   barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -29954,7 +30426,7 @@ bool NativeGraphicsSystem::RecordStackedViewCopy(VkCommandBuffer command_buffer,
   barriers[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
   barriers[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
       ShaderReadStagesAfterWrite(), 0, 0, nullptr, 0,
       nullptr, uint32_t(barriers.size()), barriers.data()); });
@@ -30069,7 +30541,7 @@ bool NativeGraphicsSystem::RecordPackedDepthAlias(
   barriers[1].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
   barriers[1].subresourceRange =
       ui::vulkan::util::InitializeSubresourceRange(destination.aspect, 0, 1, 0, 1);
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
       0, 0, nullptr, 0, nullptr, uint32_t(barriers.size()), barriers.data()); });
 
@@ -30100,7 +30572,7 @@ bool NativeGraphicsSystem::RecordPackedDepthAlias(
   constants.flags = destination.source->fetch.swizzle;
   profile::CpuCall(profile::CpuOp::kDriverDynamic, [&] { return dfn.vkCmdPushConstants(command_buffer, resolve_conversion_pipeline_layout_,
       VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants); });
-  profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (++g_resolve_sites[__LINE__], dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
+  profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
   profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { dfn.vkCmdEndRendering(command_buffer); NativeFullDebugBarrier(dfn, command_buffer); });
   gpu_labels::End(vulkan_device, command_buffer);
   auto& ready = barriers[1];
@@ -30108,7 +30580,7 @@ bool NativeGraphicsSystem::RecordPackedDepthAlias(
   ready.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
   ready.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   ready.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
       ShaderReadStagesAfterWrite(),
       0, 0, nullptr, 0, nullptr, 1, &ready); });
   source.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -30291,7 +30763,7 @@ bool NativeGraphicsSystem::RecordResolveConversion(
     barriers[2].subresourceRange =
         ui::vulkan::util::InitializeSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
   }
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer, source_synchronization.stages | destination_synchronization.stages |
                           mirror_synchronization.stages,
       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0,
@@ -30375,7 +30847,7 @@ bool NativeGraphicsSystem::RecordResolveConversion(
   }
   profile::CpuCall(profile::CpuOp::kDriverDynamic, [&] { return dfn.vkCmdPushConstants(command_buffer, resolve_conversion_pipeline_layout_,
                          VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants); });
-  profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (++g_resolve_sites[__LINE__], dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
+  profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
   profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { dfn.vkCmdEndRendering(command_buffer); NativeFullDebugBarrier(dfn, command_buffer); });
   gpu_labels::End(vulkan_device, command_buffer);
 
@@ -30397,7 +30869,7 @@ bool NativeGraphicsSystem::RecordResolveConversion(
     destination_barriers[1].subresourceRange =
         ui::vulkan::util::InitializeSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
   }
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
       ShaderReadStagesAfterWrite(), 0, 0, nullptr, 0,
       nullptr, hdr_mirror ? 2 : 1, destination_barriers.data()); });
@@ -30765,7 +31237,7 @@ bool NativeGraphicsSystem::RecordDepthResolveConversion(
       barriers[1].image = destination.resource.image;
       barriers[1].subresourceRange = ui::vulkan::util::InitializeSubresourceRange(
           destination.aspect, destination_level, 1, 0, 1);
-      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
           command_buffer, source_synchronization.stages | destination_synchronization.stages,
           kNativeDepthStencilResolveStages, 0,
           0, nullptr, 0, nullptr, uint32_t(barriers.size()), barriers.data()); });
@@ -30808,7 +31280,7 @@ bool NativeGraphicsSystem::RecordDepthResolveConversion(
       read_barriers[1].image = destination.resource.image;
       read_barriers[1].subresourceRange = ui::vulkan::util::InitializeSubresourceRange(
           destination.aspect, destination_level, 1, 0, 1);
-      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
           command_buffer,
           kNativeDepthStencilResolveStages,
           ShaderReadStagesAfterWrite(), 0, 0,
@@ -30893,7 +31365,7 @@ bool NativeGraphicsSystem::RecordDepthResolveConversion(
   barriers[1].image = destination.resource.image;
   barriers[1].subresourceRange =
       ui::vulkan::util::InitializeSubresourceRange(destination.aspect, destination_level, 1, 0, 1);
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer, source_synchronization.stages | destination_synchronization.stages,
       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
@@ -30942,7 +31414,7 @@ bool NativeGraphicsSystem::RecordDepthResolveConversion(
   constants.sample_select = uint32_t(sample_select);
   profile::CpuCall(profile::CpuOp::kDriverDynamic, [&] { return dfn.vkCmdPushConstants(command_buffer, resolve_conversion_pipeline_layout_,
                          VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants); });
-  profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (++g_resolve_sites[__LINE__], dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
+  profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
   profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { dfn.vkCmdEndRendering(command_buffer); NativeFullDebugBarrier(dfn, command_buffer); });
   gpu_labels::End(vulkan_device, command_buffer);
 
@@ -30957,7 +31429,7 @@ bool NativeGraphicsSystem::RecordDepthResolveConversion(
   destination_barrier.image = destination.resource.image;
   destination_barrier.subresourceRange =
       ui::vulkan::util::InitializeSubresourceRange(destination.aspect, destination_level, 1, 0, 1);
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer,
       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
       ShaderReadStagesAfterWrite(), 0, 0, nullptr, 0,
@@ -31068,14 +31540,14 @@ bool NativeGraphicsSystem::RecordSurfaceMaterialization(
     copy_barriers[1].oldLayout = destination.layout;
     copy_barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     copy_barriers[1].image = destination.resource.image;
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], copy_dfn.vkCmdPipelineBarrier)(
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), copy_dfn.vkCmdPipelineBarrier)(
         command_buffer, source_sync.stages | destination_sync.stages, VK_PIPELINE_STAGE_TRANSFER_BIT,
         0, 0, nullptr, 0, nullptr, uint32_t(copy_barriers.size()), copy_barriers.data()); });
     VkImageCopy region{};
     region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.extent = {destination.width, destination.height, 1};
-    profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return (++g_resolve_sites[__LINE__], copy_dfn.vkCmdCopyImage)(
+    profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return (XNATIVE_SITE(g_resolve_sites), copy_dfn.vkCmdCopyImage)(
         command_buffer, source->resource.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         destination.resource.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region); });
     native_draw_state_cache_.Reset(); ubo_bound_layout_ = VK_NULL_HANDLE;
@@ -31156,7 +31628,7 @@ bool NativeGraphicsSystem::RecordSurfaceMaterialization(
   barriers[1].image = destination.resource.image;
   barriers[1].subresourceRange =
       ui::vulkan::util::InitializeSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer, source_synchronization.stages | destination_synchronization.stages,
       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0,
       nullptr, 0, nullptr, uint32_t(barriers.size()), barriers.data()); });
@@ -31216,7 +31688,7 @@ bool NativeGraphicsSystem::RecordSurfaceMaterialization(
   }
   profile::CpuCall(profile::CpuOp::kDriverDynamic, [&] { return dfn.vkCmdPushConstants(command_buffer, resolve_conversion_pipeline_layout_,
                          VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants); });
-  profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (++g_resolve_sites[__LINE__], dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
+  profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
   profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { dfn.vkCmdEndRendering(command_buffer); NativeFullDebugBarrier(dfn, command_buffer); });
   gpu_labels::End(vulkan_device, command_buffer);
 
@@ -31453,7 +31925,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
     barriers[1].image = destination->resource.image;
     barriers[1].subresourceRange =
         ui::vulkan::util::InitializeSubresourceRange(destination->aspect, 0, 1, 0, 1);
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
         command_buffer, source_synchronization.stages | destination_synchronization.stages,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
@@ -31501,7 +31973,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
       profile::CpuCall(profile::CpuOp::kDriverDynamic, [&] { return dfn.vkCmdPushConstants(command_buffer, resolve_conversion_pipeline_layout_,
                               VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float24), &float24); });
     }
-    profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (++g_resolve_sites[__LINE__], dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
+    profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
     profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { dfn.vkCmdEndRendering(command_buffer); NativeFullDebugBarrier(dfn, command_buffer); });
     gpu_labels::End(vulkan_device, command_buffer);
 
@@ -31548,7 +32020,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
     preserve_buffer_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     preserve_buffer_barrier.buffer = destination->depth_handoff_stencil_scratch_buffer;
     preserve_buffer_barrier.size = destination->depth_handoff_stencil_scratch_size;
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer,
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer,
                              destination_synchronization.stages | VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1,
                              &preserve_buffer_barrier, 1, &preserve_image_barrier); });
@@ -31581,7 +32053,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
     preserved_buffer_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     preserved_buffer_barrier.buffer = destination->depth_handoff_stencil_scratch_buffer;
     preserved_buffer_barrier.size = destination->depth_handoff_stencil_scratch_size;
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
         command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
             VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -31610,7 +32082,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
     destination_barrier.image = destination->resource.image;
     destination_barrier.subresourceRange =
         ui::vulkan::util::InitializeSubresourceRange(destination->aspect, 0, 1, 0, 1);
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
         command_buffer, destination_synchronization.stages,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, 0,
         0, nullptr, 0, nullptr, 1, &destination_barrier); });
@@ -31646,7 +32118,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
     stencil_to_resolve.image = destination->resource.image;
     stencil_to_resolve.subresourceRange =
         ui::vulkan::util::InitializeSubresourceRange(destination->aspect, 0, 1, 0, 1);
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
         command_buffer,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, 0,
@@ -31682,7 +32154,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
   depth_copy_barriers[1].image = destination->resource.image;
   depth_copy_barriers[1].subresourceRange =
       ui::vulkan::util::InitializeSubresourceRange(destination->aspect, 0, 1, 0, 1);
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer, source_copy_synchronization.stages | destination_copy_synchronization.stages,
       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr,
       uint32_t(depth_copy_barriers.size()), depth_copy_barriers.data()); });
@@ -31710,7 +32182,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
   source_post_barrier.image = source_texture->resource.image;
   source_post_barrier.subresourceRange =
       ui::vulkan::util::InitializeSubresourceRange(source_texture->aspect, 0, 1, 0, 1);
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
                            &source_post_barrier); });
   source_texture->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -31728,7 +32200,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
     destination_to_restore.image = destination->resource.image;
     destination_to_restore.subresourceRange =
         ui::vulkan::util::InitializeSubresourceRange(destination->aspect, 0, 1, 0, 1);
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
                              &destination_to_restore); });
     destination->layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -31753,7 +32225,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
     destination_restored.image = destination->resource.image;
     destination_restored.subresourceRange =
         ui::vulkan::util::InitializeSubresourceRange(destination->aspect, 0, 1, 0, 1);
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
         command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, 0,
         0, nullptr, 0, nullptr, 1, &destination_restored); });
@@ -31778,7 +32250,7 @@ bool NativeGraphicsSystem::RecordDepthSurfaceHandoff(VkCommandBuffer command_buf
     destination_post_barrier.image = destination->resource.image;
     destination_post_barrier.subresourceRange =
         ui::vulkan::util::InitializeSubresourceRange(destination->aspect, 0, 1, 0, 1);
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
         command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, 0,
         0, nullptr, 0, nullptr, 1, &destination_post_barrier); });
@@ -31869,14 +32341,14 @@ bool NativeGraphicsSystem::PrepareSurfaceContent(VkCommandBuffer command_buffer,
     copy_barriers[1].oldLayout = surface.layout;
     copy_barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     copy_barriers[1].image = surface.resource.image;
-    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], copy_dfn.vkCmdPipelineBarrier)(
+    profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), copy_dfn.vkCmdPipelineBarrier)(
         command_buffer, source_sync.stages | destination_sync.stages, VK_PIPELINE_STAGE_TRANSFER_BIT,
         0, 0, nullptr, 0, nullptr, uint32_t(copy_barriers.size()), copy_barriers.data()); });
     VkImageCopy region{};
     region.srcSubresource = {aspects, 0, 0, 1};
     region.dstSubresource = {aspects, 0, 0, 1};
     region.extent = {surface.width, surface.height, 1};
-    profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return (++g_resolve_sites[__LINE__], copy_dfn.vkCmdCopyImage)(
+    profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return (XNATIVE_SITE(g_resolve_sites), copy_dfn.vkCmdCopyImage)(
         command_buffer, source->resource.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         surface.resource.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region); });
     native_draw_state_cache_.Reset(); ubo_bound_layout_ = VK_NULL_HANDLE;
@@ -32053,7 +32525,7 @@ bool NativeGraphicsSystem::PrepareOcclusionHalfDepth(VkCommandBuffer command_buf
   barriers[1].subresourceRange =
       ui::vulkan::util::InitializeSubresourceRange(surface.aspect, 0, 1, 0, 1);
   profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] {
-    return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+    return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
         command_buffer, source_synchronization.stages | destination_synchronization.stages,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
@@ -32116,7 +32588,7 @@ bool NativeGraphicsSystem::PrepareOcclusionHalfDepth(VkCommandBuffer command_buf
                                   &farthest_is_max);
   });
   profile::CpuCall(profile::CpuOp::kDriverDraw, [&] {
-    return (++g_resolve_sites[__LINE__], dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0);
+    return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0);
   });
   profile::CpuCall(profile::CpuOp::kDriverRendering, [&] {
     dfn.vkCmdEndRendering(command_buffer);
@@ -32130,7 +32602,7 @@ bool NativeGraphicsSystem::PrepareOcclusionHalfDepth(VkCommandBuffer command_buf
   written.dstAccessMask =
       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
   profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] {
-    return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+    return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
         command_buffer, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, 0,
         1, &written, 0, nullptr, 0, nullptr);
@@ -32278,7 +32750,7 @@ bool NativeGraphicsSystem::RecordResolveClears(VkCommandBuffer command_buffer,
       barrier.image = surface->resource.image;
       barrier.subresourceRange =
           ui::vulkan::util::InitializeSubresourceRange(surface->aspect, 0, 1, 0, 1);
-      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, surface_synchronization.stages,
+      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, surface_synchronization.stages,
                                depth ? VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
                                      : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -32871,7 +33343,7 @@ bool NativeGraphicsSystem::RecordResolve(VkCommandBuffer command_buffer,
   destination_barrier.image = destination->resource.image;
   destination_barrier.subresourceRange = ui::vulkan::util::InitializeSubresourceRange(
       destination->aspect, resolve.destination_level, 1, 0, 1);
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer,
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer,
                            source_synchronization.stages | destination_synchronization.stages,
                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr,
                            uint32_t(barriers.size()), barriers.data()); });
@@ -32902,7 +33374,7 @@ bool NativeGraphicsSystem::RecordResolve(VkCommandBuffer command_buffer,
         copy.dstOffset = {destination_x, destination_y, 0};
         copy.extent = {source_copy_width, source_copy_height, 1};
       }
-      profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return gpu_labels::Transfer(vulkan_device, command_buffer, "xnative/RecordResolve/vkCmdCopyImage", [&] { return (++g_resolve_sites[__LINE__], dfn.vkCmdCopyImage)(command_buffer, content_source->resource.image,
+      profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return gpu_labels::Transfer(vulkan_device, command_buffer, "xnative/RecordResolve/vkCmdCopyImage", [&] { return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdCopyImage)(command_buffer, content_source->resource.image,
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination->resource.image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy_count, copies.data()); }); });
       break;
@@ -32917,7 +33389,7 @@ bool NativeGraphicsSystem::RecordResolve(VkCommandBuffer command_buffer,
       blit.dstOffsets[0] = {destination_x, destination_y, 0};
       blit.dstOffsets[1] = {destination_x + int32_t(destination_copy_width),
                             destination_y + int32_t(destination_copy_height), 1};
-      profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return gpu_labels::Transfer(vulkan_device, command_buffer, "xnative/RecordResolve/vkCmdBlitImage", [&] { return (++g_resolve_sites[__LINE__], dfn.vkCmdBlitImage)(command_buffer, content_source->resource.image,
+      profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return gpu_labels::Transfer(vulkan_device, command_buffer, "xnative/RecordResolve/vkCmdBlitImage", [&] { return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdBlitImage)(command_buffer, content_source->resource.image,
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination->resource.image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST); }); });
       break;
@@ -32929,7 +33401,7 @@ bool NativeGraphicsSystem::RecordResolve(VkCommandBuffer command_buffer,
       image_resolve.dstSubresource = destination_layers;
       image_resolve.dstOffset = {destination_x, destination_y, 0};
       image_resolve.extent = {source_copy_width, source_copy_height, 1};
-      profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return gpu_labels::Transfer(vulkan_device, command_buffer, "xnative/RecordResolve/vkCmdResolveImage", [&] { return (++g_resolve_sites[__LINE__], dfn.vkCmdResolveImage)(command_buffer, content_source->resource.image,
+      profile::CpuCall(profile::CpuOp::kDriverCopy, [&] { return gpu_labels::Transfer(vulkan_device, command_buffer, "xnative/RecordResolve/vkCmdResolveImage", [&] { return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdResolveImage)(command_buffer, content_source->resource.image,
                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination->resource.image,
                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &image_resolve); }); });
       break;
@@ -32943,7 +33415,7 @@ bool NativeGraphicsSystem::RecordResolve(VkCommandBuffer command_buffer,
   destination_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
   destination_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   destination_barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
       ShaderReadStagesAfterWrite(), 0, 0, nullptr, 0,
       nullptr, 1, &destination_barrier); });
@@ -33102,7 +33574,7 @@ bool NativeGraphicsSystem::RecordPresent(
       source_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
       source_barrier.image = shader_source_image;
       source_barrier.subresourceRange = ui::vulkan::util::InitializeSubresourceRange();
-      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer, source_synchronization.stages,
+      profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer, source_synchronization.stages,
                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
                                &source_barrier); });
 
@@ -33178,7 +33650,7 @@ bool NativeGraphicsSystem::RecordPresent(
       }
       profile::CpuCall(profile::CpuOp::kDriverDynamic, [&] { return dfn.vkCmdPushConstants(command_buffer, resolve_conversion_pipeline_layout_,
                              VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants); });
-      profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (++g_resolve_sites[__LINE__], dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
+      profile::CpuCall(profile::CpuOp::kDriverDraw, [&] { return (XNATIVE_SITE(g_resolve_sites), dfn.vkCmdDraw)(command_buffer, 3, 1, 0, 0); });
       profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { dfn.vkCmdEndRendering(command_buffer); NativeFullDebugBarrier(dfn, command_buffer); });
       gpu_labels::End(vulkan_device, command_buffer);
       *shader_source_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -33238,7 +33710,7 @@ bool NativeGraphicsSystem::RecordPresent(
   destination_barrier.image = presenter_image;
   destination_barrier.subresourceRange =
       ui::vulkan::util::InitializeSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer,
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer,
                            source_synchronization.stages | destination_synchronization.stages,
                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr,
                            uint32_t(barriers.size()), barriers.data()); });
@@ -33258,7 +33730,7 @@ bool NativeGraphicsSystem::RecordPresent(
   source_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
   source_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
   source_barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
       command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
       nullptr, 1, &source_barrier); });
@@ -33414,7 +33886,7 @@ bool NativeGraphicsSystem::ReadbackTextureToGuest(const TextureLockCommand& comm
   image_barrier.image = image.resource.image;
   image_barrier.subresourceRange = ui::vulkan::util::InitializeSubresourceRange(
       VK_IMAGE_ASPECT_COLOR_BIT, command.level, 1, 0, 1);
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(readback_command_buffer, previous_synchronization.stages,
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(readback_command_buffer, previous_synchronization.stages,
                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
                            &image_barrier); });
 
@@ -33438,7 +33910,7 @@ bool NativeGraphicsSystem::ReadbackTextureToGuest(const TextureLockCommand& comm
   image_barrier.dstAccessMask = previous_synchronization.access;
   image_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
   image_barrier.newLayout = previous_layout;
-  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(readback_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+  profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(readback_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                            VK_PIPELINE_STAGE_HOST_BIT | previous_synchronization.stages, 0, 0,
                            nullptr, 1, &buffer_barrier, 1, &image_barrier); });
 
@@ -33828,6 +34300,15 @@ uint32_t WatchDumpTexelBytes(VkFormat format) {
       return 0;
   }
 }
+// Xcompiler (Halo 4, 2026-12-10): block-compressed images are dumped as their 4x4 blocks (the header
+// keeps the size in texels and the bytes per block): the far rocks went white, from a DXT5 mip.
+bool WatchDumpIsBlockFormat(VkFormat format) {
+  return format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && format <= VK_FORMAT_BC7_SRGB_BLOCK;
+}
+uint32_t WatchDumpBytes(VkFormat format, uint32_t width, uint32_t height, uint32_t bytes) {
+  return WatchDumpIsBlockFormat(format) ? ((width + 3) / 4) * ((height + 3) / 4) * bytes
+                                        : width * height * bytes;
+}
 }  // namespace
 
 bool NativeGraphicsSystem::RecordWatchTextureDump(VkCommandBuffer command_buffer,
@@ -33838,7 +34319,14 @@ bool NativeGraphicsSystem::RecordWatchTextureDump(VkCommandBuffer command_buffer
   const auto image_entry = native_texture_images_.find(texture.generation);
   if (image_entry == native_texture_images_.end() || !image_entry->second) return false;
   NativeTextureImage& image = *image_entry->second;
-  const uint32_t texel_bytes = WatchDumpTexelBytes(image.format);
+  const uint32_t texel_bytes = 
+      WatchDumpIsBlockFormat(image.format)
+          ? (image.format <= VK_FORMAT_BC1_RGBA_SRGB_BLOCK ||
+                     image.format == VK_FORMAT_BC4_UNORM_BLOCK ||
+                     image.format == VK_FORMAT_BC4_SNORM_BLOCK
+                 ? 8u
+                 : 16u)
+          : WatchDumpTexelBytes(image.format);
   if (!texel_bytes || image.samples != VK_SAMPLE_COUNT_1_BIT ||
       image.layout == VK_IMAGE_LAYOUT_UNDEFINED || mip >= image.mip_levels ||
       !image.resource.image) {
@@ -33846,7 +34334,7 @@ bool NativeGraphicsSystem::RecordWatchTextureDump(VkCommandBuffer command_buffer
   }
   const uint32_t width = std::max(image.width >> mip, 1u);
   const uint32_t height = std::max(image.height >> mip, 1u);
-  const uint32_t size = width * height * texel_bytes;
+  const uint32_t size = WatchDumpBytes(image.format, width, height, texel_bytes);
   constexpr uint32_t kBufferSize = 320u << 20;  // Xcompiler (Halo 4): room for the pass inspector
   WatchTextureDump& dump = watch_texture_dumps_[active_frame_slot_];
   if (size > (8u << 20) || dump.used + size > kBufferSize) return false;
@@ -34072,7 +34560,9 @@ void NativeGraphicsSystem::CompleteWatchTextureDumps(uint32_t slot) {
                                      entry.command_index, entry.guest_format, entry.swizzle, 0u, 0u};
         std::fwrite(header, sizeof(header), 1, file);
         std::fwrite(static_cast<const uint8_t*>(dump.mapping) + entry.buffer_offset, 1,
-                    size_t(entry.width) * entry.height * entry.bytes_per_texel, file);
+                    WatchDumpBytes(VkFormat(entry.vk_format), entry.width, entry.height,
+                                   entry.bytes_per_texel),
+                    file);
         std::fclose(file);
         manifest += fmt::format("{} handle={:08X} gen={} vk={} aspect={} mip={} {}x{} bpt={} "
                                 "frame={} cmd={} fmt={} swz={:04o}\n",
@@ -34643,7 +35133,9 @@ bool NativeGraphicsSystem::RecordNativeFrame(
   const bool breadcrumbs = REXCVAR_GET(xnative_gpu_breadcrumbs);
   size_t breadcrumb_command = 0, breadcrumb_scope_begin = 0;
   const auto end_rendering = [&](int site = 0) {
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
     if (site > 0 && site < int(g_rendering_end_sites.size())) ++g_rendering_end_sites[site];
+#endif
     scope_store_none = 0;
     profile::CpuCall(profile::CpuOp::kDriverRendering, [&] { dfn.vkCmdEndRendering(command_buffer); NativeFullDebugBarrier(dfn, command_buffer); });
     // Xcompiler (Halo 4): the pass inspector, each render target of the pass that just ended.
@@ -34708,7 +35200,7 @@ bool NativeGraphicsSystem::RecordNativeFrame(
                                    VK_ACCESS_TRANSFER_WRITE_BIT;
     memory_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] {
-      return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(
+      return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(
           command_buffer,
           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
@@ -35473,6 +35965,8 @@ bool NativeGraphicsSystem::RecordNativeFrame(
     std::vector<std::pair<uint64_t, uint64_t>> watch;  // hash prefix value, mask
     uint64_t snap = 0;
     bool tex = false;
+    // "tex <n>": the watched draws' textures are dumped at mips 0 to n-1 (1 or 2: 0 and 1, as before).
+    uint32_t tex_mips = 2;
     bool passes = false;  // Xcompiler (Halo 4): "passes 1", the pass inspector
     // Xcompiler (Halo 4, 2026-11-26): "alpha1 <ps hash>" draws that pixel shader's draws without
     // colour blending (as if their alpha were 1); "alpha1 all" (0 here) every draw blended
@@ -35632,7 +36126,10 @@ bool NativeGraphicsSystem::RecordNativeFrame(
           else if (kind == "dump") state->dump = number;
           else if (kind == "oob") oob = number != 0;
           else if (kind == "snap") state->snap = number;
-          else if (kind == "tex") state->tex = number != 0;
+          else if (kind == "tex") {
+            state->tex = number != 0;
+            state->tex_mips = number > 2 ? uint32_t(std::min<uint64_t>(number, 16)) : 2u;
+          }
           else if (kind == "passes") state->passes = number != 0;
         }
         g_xnative_live_oob.store(oob, std::memory_order_relaxed);
@@ -35901,7 +36398,7 @@ bool NativeGraphicsSystem::RecordNativeFrame(
               watch_texture_handles.insert(texture->handle);
             }
             if (watch_dumping && texture) {
-              for (uint32_t mip = 0; mip < 2; ++mip) {
+              for (uint32_t mip = 0; mip < std::min(live_skip->tex_mips, texture->info.mip_max_level + 1u); ++mip) {
                 if (watch_dumped.insert(texture->generation << 4 | mip).second) {
                   // rend42 (H6): the dump list owns it (the command only holds it).
                   watch_pending_dumps.emplace_back(texture->shared_from_this(), mip);
@@ -36062,7 +36559,9 @@ bool NativeGraphicsSystem::RecordNativeFrame(
     if (!descriptor_draw && !keeps_draw_state) {
       native_draw_state_cache_.Reset(); ubo_bound_layout_ = VK_NULL_HANDLE;
     } else if (keeps_draw_state) {
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
       g_draw_state_kept.fetch_add(1, std::memory_order_relaxed);
+#endif
     }
     const bool profile_gpu_command =
         IsNativeGpuProfileFrameActive() && IsProfiledNativeGpuCommand(command.type);
@@ -36852,7 +37351,9 @@ bool NativeGraphicsSystem::RecordNativeFrame(
     if (union_scopes_enabled && rendering && !targets_equal(active_target, target) &&
         union_command_eligible(command, target) && union_is_subset(active_target, target)) {
       union_borrow(active_target, target);
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
       g_union_scope_joins.fetch_add(1, std::memory_order_relaxed);
+#endif
     }
 #endif
     // Xcompiler (Halo 4, 2026-11-26): a draw that reads a memory-export region while an export
@@ -36914,6 +37415,7 @@ bool NativeGraphicsSystem::RecordNativeFrame(
     }
     if (!rendering || !targets_equal(active_target, target)) {
       if (rendering) {
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
         // TEMP: classify why consecutive draws split the rendering scope.
         uint32_t why = 0;
         why |= active_target.color_views != target.color_views ? 1u : 0u;
@@ -36928,6 +37430,7 @@ bool NativeGraphicsSystem::RecordNativeFrame(
         why |= (!target.color_attachment_mask && active_target.color_attachment_mask) ? 1024u : 0u;
         why |= (target.color_attachment_mask && !active_target.color_attachment_mask) ? 2048u : 0u;
         ++g_rendering_split_reasons[why & 4095u];
+#endif
         end_rendering(__LINE__);
       }
 #if (XPORT_TITLE_ID == 0x4D5308AB || (XPORT_TITLE_ID == 0x4D5307E6 || XPORT_TITLE_ID == 0x4D530919))
@@ -37033,7 +37536,9 @@ bool NativeGraphicsSystem::RecordNativeFrame(
         if (merged.color_attachment_mask != target.color_attachment_mask ||
             merged.depth_stencil_attachment_active != target.depth_stencil_attachment_active) {
           union_borrow(merged, target);
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
           g_union_scope_opens.fetch_add(1, std::memory_order_relaxed);
+#endif
         }
         union_cleared_colors &= target.color_attachment_mask;
       }
@@ -37238,7 +37743,9 @@ bool NativeGraphicsSystem::RecordNativeFrame(
       // wrong prediction costs a scope break, not an image. Probes and diagnostics record outside
       // the command stream and keep STORE.
       scope_store_none = 0;
-      if (REXCVAR_GET(xnative_store_op_none) && vulkan_provider->vulkan_device()->properties().apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
+      // (2026-12-09: also before Vulkan 1.3 with the load_store_op_none / QCOM store ops
+      // extensions, Extensions::store_op_none.)
+      if (REXCVAR_GET(xnative_store_op_none) && vulkan_provider->vulkan_device()->extensions().store_op_none) {
         uint32_t wanted = 0;
         for (uint32_t index = 0; index < kRenderTargetCount; ++index) {
           if (color_attachments[index].imageView &&
@@ -37567,7 +38074,9 @@ bool NativeGraphicsSystem::RecordNativeFrame(
       if (merged_count > 1) {
         if (command_recorded) {
           merged_up_until = command_index + merged_count;
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
           g_indexed_draws_merged.fetch_add(merged_count - 1, std::memory_order_relaxed);
+#endif
         } else {
           // Fall back to the first draw alone; the rest record normally.
           command_recorded = RecordIndexedPrimitive(command_buffer, command, target.width,
@@ -38612,6 +39121,7 @@ bool NativeGraphicsSystem::ClearGuestOutput(
           if (frame_gpu_timer_.BeginFrame(command_buffer_, active_frame_slot_, completed)) {
             xport_perf_hint_report_work2(int64_t(completed.work_start_ns),
                                          int64_t(completed.cpu_ns), int64_t(completed.gpu_ns));
+            g_transcode_frame_gpu_ns.store(completed.gpu_ns, std::memory_order_relaxed);
             // This slot's previous frame, now complete, and what it added (xnative_slow_frame_log_ms).
             const uint32_t threshold_ms = REXCVAR_GET(xnative_slow_frame_log_ms);
             if (threshold_ms && completed.gpu_ns >= uint64_t(threshold_ms) * 1'000'000ull &&
@@ -38636,8 +39146,10 @@ bool NativeGraphicsSystem::ClearGuestOutput(
         // No equality stamp can survive a discarded/failed command recording.
         // Saturation disables reuse instead of making an old epoch current again.
         if (resolve_recording_epoch_ != UINT64_MAX) ++resolve_recording_epoch_;
+#if !XNATIVE_H4_MOBILE || !XPORT_RELEASE
         g_resolve_reuse_candidates += resolve_reuse_candidates_;
         g_resolve_reuse_hits += resolve_reuse_hits_;
+#endif
         resolve_reuse_candidates_ = resolve_reuse_hits_ = resolve_reuse_pixels_ = 0;
         resolve_shared_hdr_mirrors_ = 0;
         if (native_profiler_enabled) {
@@ -38789,7 +39301,7 @@ bool NativeGraphicsSystem::ClearGuestOutput(
         release_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         release_barrier.image = vulkan_context.image();
         release_barrier.subresourceRange = ui::vulkan::util::InitializeSubresourceRange();
-        profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (++g_barrier_sites[__LINE__], dfn.vkCmdPipelineBarrier)(command_buffer_,
+        profile::CpuCall(profile::CpuOp::kDriverBarrier, [&] { return (XNATIVE_SITE(g_barrier_sites), dfn.vkCmdPipelineBarrier)(command_buffer_,
                                  presenter_transfer_written
                                      ? VK_PIPELINE_STAGE_TRANSFER_BIT
                                      : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,

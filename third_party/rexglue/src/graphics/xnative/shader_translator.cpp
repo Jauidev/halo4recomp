@@ -54,7 +54,7 @@ const char kShaderCommon[] = {
 
 // Bump when a translation would change (XenosRecomp patches, DXC arguments), so that the disk
 // entries of an older one are translated again.
-constexpr uint32_t kTranslatorVersion = 29;  // 29: NaN vertex positions sent outside the view + mini vfetch index snapshot, 28: Xenos 16-bit vertex fetch LSB-first + declaration element endian + 32 texture slots (s0-s31), 27: declared fetch formats (specialization constants 100 + location), 26: patch fetch plan and records (specialization bit 22), 25: dense vertex indices of tessellated patches (specialization bit 21), 24: texture sizes from the shared block's texture_info (s<N>_TextureInfo) instead of a size query per fetch, 23: early exit of quads wholly discarded by a kill or an emulated clip plane, 22:3D/stacked fetches without the Z rounding nudge, the next slice read only with weight, 21: pixel shader clip/discard as OpDemoteToHelperInvocation, 20: pixel shaders defined as such (implicit LOD, getGradients) and fixed-LOD fetches, 19: 3D/stacked fetches of plain 2D or real 3D textures (sampler index bits 28-29), 18: all six user clip planes (PA_CL_UCP_0-5), 17: user clip plane emulation (SPEC_CONSTANT_CLIP_EMULATION), 16: rcp/rsq/log infinity clamps on the bits, 15: rcpf/rsqf infinite results to zero, 14: setTexLOD register LOD, 13: getGradients fetches, 2: computed vertex fetch (XcFetchVertex), 3: 256 PS constants, 4: point sprites, 5: declaration fetch, 6: memory export, 7: compact fetch/export, 8: tx_coord_denorm fetches, 9: tessellated patch inputs, 10: high boolean words (XcBoolWord), 11: 2D array fetch Z offset, 12: unconditional jumps as flags
+constexpr uint32_t kTranslatorVersion = 30;  // 30: co-issued scalar sources read before the vector write (xcCoissue), 29: NaN vertex positions sent outside the view + mini vfetch index snapshot, 28: Xenos 16-bit vertex fetch LSB-first + declaration element endian + 32 texture slots (s0-s31), 27: declared fetch formats (specialization constants 100 + location), 26: patch fetch plan and records (specialization bit 22), 25: dense vertex indices of tessellated patches (specialization bit 21), 24: texture sizes from the shared block's texture_info (s<N>_TextureInfo) instead of a size query per fetch, 23: early exit of quads wholly discarded by a kill or an emulated clip plane, 22:3D/stacked fetches without the Z rounding nudge, the next slice read only with weight, 21: pixel shader clip/discard as OpDemoteToHelperInvocation, 20: pixel shaders defined as such (implicit LOD, getGradients) and fixed-LOD fetches, 19: 3D/stacked fetches of plain 2D or real 3D textures (sampler index bits 28-29), 18: all six user clip planes (PA_CL_UCP_0-5), 17: user clip plane emulation (SPEC_CONSTANT_CLIP_EMULATION), 16: rcp/rsq/log infinity clamps on the bits, 15: rcpf/rsqf infinite results to zero, 14: setTexLOD register LOD, 13: getGradients fetches, 2: computed vertex fetch (XcFetchVertex), 3: 256 PS constants, 4: point sprites, 5: declaration fetch, 6: memory export, 7: compact fetch/export, 8: tx_coord_denorm fetches, 9: tessellated patch inputs, 10: high boolean words (XcBoolWord), 11: 2D array fetch Z offset, 12: unconditional jumps as flags
 constexpr uint32_t kDiskMagic = 0x31485358;  // "XSH1"
 
 struct DiskHeader {
@@ -102,6 +102,9 @@ bool Enabled() {
 bool InStockCache(uint64_t hash) {
   // The stock cache holds Vulkan SPIR-V: the OpenGL ES renderer translates every shader itself.
   if (GlesTarget()) {
+    return false;
+  }
+  if (StaleStockShader(hash)) {
     return false;
   }
   const ShaderCacheEntry* begin = g_shaderCacheEntries;
@@ -472,6 +475,74 @@ void NoteShaderFetchFilters(uint64_t hash, const uint8_t* container, uint32_t si
   std::lock_guard lock(g_fetch_filter_mutex);
   FetchFilterTable().emplace(hash, filters);
 }
+
+// Xcompiler (Halo 4, 2026-12-10): ShaderInterpolators (shader_translator.h).
+std::mutex g_interpolator_mutex;
+std::unordered_map<uint64_t, ShaderInterpolators>& InterpolatorTable() {
+  static auto* table = new std::unordered_map<uint64_t, ShaderInterpolators>();
+  return *table;
+}
+
+// XenosRecomp's INTERPOLATORS order (shader_recompiler.cpp): TEXCOORD0-15 at 0-15, COLOR0-1 at
+// 16-17, POSITION1-3 at 18-20, COLOR2-3 at 21-22, NORMAL0 at 23.
+uint8_t InterpolatorLocation(uint32_t usage, uint32_t index) {
+  switch (usage) {
+    case 5: return uint8_t(index);  // TexCoord (4-bit index: 0-15)
+    case 10: return index == 0 ? 16 : index == 1 ? 17 : index == 2 ? 21 : index == 3 ? 22 : 0xFF;
+    case 0: return index >= 1 && index <= 3 ? uint8_t(17 + index) : 0xFF;  // Position1-3
+    case 3: return index == 0 ? 23 : 0xFF;                                  // Normal0
+    default: return 0xFF;
+  }
+}
+
+// The interpolator words of shader.h (XenosRecomp): Shader.interpolatorInfo at +0x14 of the shader
+// header (count in bits 5-9); a vertex shader's after its field18 words and vertex elements
+// (+0x24), a pixel shader's at +0x20. Each word: usage index bits 0-3, usage 4-7, register 8-11.
+bool ScanInterpolators(const uint8_t* container, uint32_t size, bool pixel,
+                       ShaderInterpolators& result) {
+  if (!container || size < 0x24) return false;
+  const uint32_t limit = std::min(LoadBigEndian32(container + 4), size);
+  const uint32_t shader_offset = LoadBigEndian32(container + 0x18);
+  // 0x20: a pixel shader header without interpolators (7 of the 774 dumped containers).
+  if (shader_offset >= limit || limit - shader_offset < 0x20) return false;
+  const uint8_t* shader = container + shader_offset;
+  const uint32_t available = limit - shader_offset;
+  const auto field = [&](uint64_t offset, uint32_t& value) {
+    if (offset + 4 > available) return false;
+    value = LoadBigEndian32(shader + offset);
+    return true;
+  };
+  uint32_t info = 0;
+  if (!field(0x14, info)) return false;
+  const uint32_t count = (info >> 5) & 0x1Fu;
+  if (count > 16) return false;
+  uint64_t first = 0x20;
+  if (!pixel) {
+    uint32_t field18 = 0, elements = 0;
+    if (!field(0x18, field18) || !field(0x1C, elements)) return false;
+    first = 0x24 + 4 * (uint64_t(field18) + elements);
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t value = 0;
+    if (!field(first + 4 * uint64_t(i), value)) return false;
+    result.location[i] = InterpolatorLocation((value >> 4) & 0xFu, value & 0xFu);
+    result.reg[i] = uint8_t((value >> 8) & 0xFu);
+  }
+  result.count = count;
+  return true;
+}
+
+void NoteShaderInterpolators(uint64_t hash, const uint8_t* container, uint32_t size, bool pixel) {
+  if (!hash || !container || !size) return;
+  {
+    std::lock_guard lock(g_interpolator_mutex);
+    if (InterpolatorTable().count(hash)) return;
+  }
+  ShaderInterpolators interpolators;
+  if (!ScanInterpolators(container, size, pixel, interpolators)) return;
+  std::lock_guard lock(g_interpolator_mutex);
+  InterpolatorTable().emplace(hash, interpolators);
+}
 #endif
 
 }  // namespace
@@ -482,6 +553,14 @@ bool FindShaderFetchFilters(uint64_t hash, ShaderFetchFilters& filters) {
   const auto found = FetchFilterTable().find(hash);
   if (found == FetchFilterTable().end()) return false;
   filters = found->second;
+  return true;
+}
+
+bool FindShaderInterpolators(uint64_t hash, ShaderInterpolators& interpolators) {
+  std::lock_guard lock(g_interpolator_mutex);
+  const auto found = InterpolatorTable().find(hash);
+  if (found == InterpolatorTable().end()) return false;
+  interpolators = found->second;
   return true;
 }
 #endif
@@ -637,6 +716,7 @@ std::string RewriteHlslForGles(const std::string& hlsl) {
 void PrepareRuntimeShader(uint64_t hash, const uint8_t* container, uint32_t size, bool pixel) {
 #if ((XPORT_TITLE_ID == 0x4D5307E6 || XPORT_TITLE_ID == 0x4D530919))
   NoteShaderFetchFilters(hash, container, size);
+  NoteShaderInterpolators(hash, container, size, pixel);
 #endif
   const std::string* patch = ShaderPatch(hash);
   if (!Enabled() || !container || !size || (!patch && InStockCache(hash))) {
@@ -873,6 +953,7 @@ bool AsyncRuntimeShaders() {
 bool QueueRuntimeShader(uint64_t hash, const uint8_t* container, uint32_t size, bool pixel) {
 #if ((XPORT_TITLE_ID == 0x4D5307E6 || XPORT_TITLE_ID == 0x4D530919))
   NoteShaderFetchFilters(hash, container, size);
+  NoteShaderInterpolators(hash, container, size, pixel);
 #endif
   const std::string* patch = ShaderPatch(hash);
   if (!Enabled() || !container || !size || (!patch && InStockCache(hash))) {
@@ -947,5 +1028,17 @@ uint64_t RuntimeShaderSerial() {
   return AsyncShaders().finished.load(std::memory_order_acquire);
 }
 #endif
+
+bool StaleStockShader(uint64_t hash) {
+#if __has_include(<shader/stale_stock_shaders.inc>)
+  static constexpr uint64_t kStale[] = {
+#include <shader/stale_stock_shaders.inc>
+  };
+  return std::binary_search(std::begin(kStale), std::end(kStale), hash);
+#else
+  (void)hash;
+  return false;
+#endif
+}
 
 }  // namespace rex::graphics::xnative

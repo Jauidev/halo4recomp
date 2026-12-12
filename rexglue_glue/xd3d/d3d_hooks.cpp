@@ -2491,8 +2491,19 @@ void ApplyShaderLiteralsLocked(uint8_t* base, uint32_t device, uint32_t desc, ui
   }
 }
 
-std::array<uint64_t, 2> TakeDirectConstantGroups(uint8_t* base, uint32_t device) {
+void TakeCarriedDirtyLocked(uint32_t device, DirtyWords& game) {
+  if (g_carried_dirty_device == device) {
+    for (size_t i = 0; i < game.size(); ++i) game[i] |= g_carried_dirty[i];
+  }
+  g_carried_dirty = {};
+}
+
+std::array<uint64_t, 2> TakeDirectConstantGroups(uint8_t* base, uint32_t device, DirtyWords& game) {
   std::lock_guard lock(g_direct_constant_mutex);
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+  // Skipped tessellated draws may carry writes to the next draw on this device.
+  TakeCarriedDirtyLocked(device, game);
+#endif
   FlushDirectConstantWritesLocked(base);
   if (device != g_direct_constant_device) {
     g_direct_constant_groups = {};
@@ -2539,18 +2550,15 @@ NativeDirtyState PeekNativeDrawDirtyState(uint8_t* base, uint32_t device) {
     game[index] = LoadU64(base, device + index * sizeof(uint64_t));
   }
 #if (XPORT_TITLE_ID == 0x4D5307E6 || XPORT_TITLE_ID == 0x4D530919)
-  const std::array<uint64_t, 2> direct_groups = TakeDirectConstantGroups(base, device);
+  const auto direct_groups = TakeDirectConstantGroups(base, device, game);
   game[0] |= direct_groups[0];
   game[1] |= direct_groups[1];
+#if !defined(__ANDROID__) || XPORT_TITLE_ID != 0x4D530919
   {
     std::lock_guard lock(g_direct_constant_mutex);
-    if (g_carried_dirty_device == device) {
-      for (uint32_t index = 0; index < game.size() && index < g_carried_dirty.size(); ++index) {
-        game[index] |= g_carried_dirty[index];
-      }
-    }
-    g_carried_dirty = {};
+    TakeCarriedDirtyLocked(device, game);
   }
+#endif
 #endif
   NativeDirtyState dirty_state{};
   dirty_state.words = ToReferenceDirty(game);
@@ -2581,7 +2589,7 @@ NativeDirtyState TakeNativeDrawDirtyState(uint8_t* base, uint32_t device) {
 // 0xC0, they call sub_8224EF08, which updates bytes 11071 / 11072 (and word 4, zeroed after).
 // xnative_fast_observe does just that, in the same order (after the capture): sub_8224EF08 when its
 // condition holds, then the five words zeroed. On by default since 2026-11-27 (seen right on the
-// phone with it switched on live); it can be switched off live.
+// phone with it switched on live); off again live with the live file.
 REXCVAR_DEFINE_BOOL(xnative_fast_observe, true, "Xcompiler/Graphics/Native Renderer",
                     "Halo 4: draw hooks skip the game's own draw function and only keep its device "
                     "effects (dirty words, sub_8224EF08)");
@@ -2782,7 +2790,9 @@ PPC_FUNC(sub_825A2968) {
     g_direct_constant_writes.push_back({device, address, first, count});
   }
 }
+#endif
 
+#if (XPORT_TITLE_ID == 0x4D5307E6 || XPORT_TITLE_ID == 0x4D530919)
 void SyncNativeVertexDeclaration(uint8_t* base, uint32_t device);
 
 // The most sub-triangle edges per patch edge for the native tessellated draws: every patch is cut
@@ -2811,8 +2821,16 @@ uint32_t NativeTessellationSegmentCap() {
 // NativeTessellationSegmentCap; the vertex shader rebuilds the domain location and patch index
 // (XcTessellatedPatchInputs). Like sub_82174DD8 it sends what changed and clears all five dirty
 // words: a draw it cannot take keeps those words for the next draw.
-PPC_FUNC_IMPL(__imp__sub_825A6DE0);
-PPC_FUNC(sub_825A6DE0) {
+//
+// Xcompiler (Halo 4, 2026-12-11, bugs 16-21: the water flickers, beige): Halo 4's is sub_8309A730
+// (called by sub_8261C868, the same SetIndices / draw / SetIndices 0, the same device+10616 mode,
+// device+10620 level, r7 patches). It had no hook: the tessellated draw of the near water never
+// reached the renderer. Its occlusion query (type 6, sub_826118F8) then saw no draw, was answered
+// hidden, and the title drew the plain piece for 3 frames, then the tessellated one again, which
+// vanished (1 frame in 4: the flicker). And the constants it set (c213-c216, the depth
+// unprojection) were lost with it, so the next water piece divided by 0: the beige.
+static void NativeTessellatedDraw(PPCContext& ctx, uint8_t* base,
+                                  void (*title_draw)(PPCContext&, uint8_t*)) {
   if (IsNativeMode()) {
     const uint32_t device = ctx.r3.u32;
     const uint32_t primitive = ctx.r4.u32;
@@ -2872,7 +2890,7 @@ PPC_FUNC(sub_825A6DE0) {
       command.dirty_state = TakeNativeDrawDirtyState(base, device);
       SubmitNativeCommand(command);
       if (kObserve) {
-        __imp__sub_825A6DE0(ctx, base);
+        title_draw(ctx, base);
       }
       return;
     }
@@ -2885,8 +2903,16 @@ PPC_FUNC(sub_825A6DE0) {
       g_carried_dirty[index] |= LoadU64(base, device + index * uint32_t(sizeof(uint64_t)));
     }
   }
-  __imp__sub_825A6DE0(ctx, base);
+  title_draw(ctx, base);
 }
+
+#if XPORT_TITLE_ID == 0x4D5307E6
+PPC_FUNC_IMPL(__imp__sub_825A6DE0);
+PPC_FUNC(sub_825A6DE0) { NativeTessellatedDraw(ctx, base, __imp__sub_825A6DE0); }
+#else
+PPC_FUNC_IMPL(__imp__sub_8309A730);
+PPC_FUNC(sub_8309A730) { NativeTessellatedDraw(ctx, base, __imp__sub_8309A730); }
+#endif
 #endif
 
 // Each optional hook only when tools/find_d3d.py found its function (its name is then a macro).
@@ -2951,14 +2977,58 @@ REXCVAR_DEFINE_INT32(xport_h4_occlusion_extra_frames, 0, "Xcompiler/Halo 4",
 constexpr uint32_t kTitleQueryTable = 0x83F431DC;  // 1024 entries of 0x20 bytes
 constexpr uint32_t kTitleFrameCounter = 0x8338E05C;
 
+// Xcompiler (Halo 4, 2026-12-11, bugs 16-21: the water flickers): the water's occlusion queries
+// (type 6) event by event for the next N title frames (a new value re-arms): sub_82275CB0's
+// lookups (what the draw is told), sub_8226DDF8's issues, the ends with their draws, GetData's
+// answers. xport-q6 lines.
+REXCVAR_DEFINE_INT32(xport_h4_occq6_log, 0, "Xcompiler/Halo 4",
+                     "Log the water's occlusion query events (type 6) for N frames. Live");
+static bool Q6LogActive(uint8_t* base) {
+  static int32_t armed = 0;
+  static uint32_t end_frame = 0;
+  const int32_t frames = REXCVAR_GET(xport_h4_occq6_log);
+  const uint32_t frame = LoadU32(base, kTitleFrameCounter);
+  if (frames != armed) {
+    armed = frames;
+    end_frame = frames > 0 ? frame + uint32_t(frames) : 0;
+  }
+  return frames > 0 && frame < end_frame;
+}
+static std::string Q6Entry(uint8_t* base, int32_t index) {
+  if (index < 0 || index >= 1024) return "none";
+  const uint32_t entry = kTitleQueryTable + uint32_t(index) * 0x20;
+  return fmt::format("#{} pend={} res={} samples={} issued={} q={:08X}", index,
+                     *GuestPointer(base, entry), *GuestPointer(base, entry + 1),
+                     LoadU32(base, entry + 4), LoadU32(base, entry + 8), LoadU32(base, entry + 16));
+}
+
+PPC_FUNC_IMPL(__imp__sub_82275CB0);
+PPC_FUNC(sub_82275CB0) {
+  const uint32_t type = ctx.r3.u32, piece = ctx.r4.u32, key = ctx.r5.u32, view = ctx.r6.u32;
+  const uint32_t visible = ctx.r7.u32;
+  __imp__sub_82275CB0(ctx, base);
+  if (type == 6 && IsNativeMode() && Q6LogActive(base)) {
+    REXLOG_INFO("xport-q6 f={} lookup piece={} key={:08X} view={} found={} vis={}",
+                LoadU32(base, kTitleFrameCounter), piece, key, view, ctx.r3.u32,
+                visible ? LoadU32(base, visible) : 0u);
+  }
+}
+
 PPC_FUNC_IMPL(__imp__sub_8226DDF8);
 PPC_FUNC(sub_8226DDF8) {
   const int32_t previous = t_title_query_type;
   t_title_query_type = int32_t(ctx.r3.u32 & 15u);
   const uint32_t flags = ctx.r4.u32;
   const uint32_t index_pointer = ctx.r8.u32;  // where it returns the entry
+  const uint32_t q6_piece = ctx.r5.u32, q6_key = ctx.r6.u32;
+  const bool q6 = t_title_query_type == 6;
   __imp__sub_8226DDF8(ctx, base);
   t_title_query_type = previous;
+  if (q6 && IsNativeMode() && index_pointer && Q6LogActive(base)) {
+    REXLOG_INFO("xport-q6 f={} issue piece={} key={:08X} flags={} began={} {}",
+                LoadU32(base, kTitleFrameCounter), q6_piece, q6_key, flags, ctx.r3.u32,
+                Q6Entry(base, int32_t(LoadU32(base, index_pointer))));
+  }
   const int32_t extra = REXCVAR_GET(xport_h4_occlusion_extra_frames);
   if (!IsNativeMode() || extra <= 0 || !(flags & 1) || !ctx.r3.u32 || !index_pointer) return;
   const int32_t index = int32_t(LoadU32(base, index_pointer));
@@ -2990,6 +3060,11 @@ PPC_FUNC(sub_8226D4A8) {
       ++stats.ended;
       if (!draws) ++stats.empty;
       stats.draws += draws;
+      if (type == 6 && Q6LogActive(base)) {
+        REXLOG_INFO("xport-q6 f={} end q={:08X} tag={:08X} draws={}",
+                    LoadU32(base, kTitleFrameCounter), query,
+                    GpuPhysicalAddress(LoadU32(base, query + 28)), draws);
+      }
     }
   }
   __imp__sub_8226D4A8(ctx, base);
@@ -3036,6 +3111,12 @@ PPC_FUNC(sub_822F1480) {
   std::lock_guard lock(g_title_query_mutex);
   const auto it = g_title_query_type.find(query);
   TitleQueryStats& stats = g_title_query_stats[it != g_title_query_type.end() ? it->second : 15u];
+  if (it != g_title_query_type.end() && it->second == 6 && Q6LogActive(base)) {
+    REXLOG_INFO("xport-q6 f={} getdata q={:08X} tag={:08X} result={} samples={}",
+                LoadU32(base, kTitleFrameCounter), query,
+                GpuPhysicalAddress(LoadU32(base, query + 28)), result,
+                buffer ? LoadU32(base, buffer) : 0u);
+  }
   if (result == 1) {
     ++stats.not_ready;
   } else if (result == 0 && buffer) {
@@ -3146,6 +3227,9 @@ PPC_FUNC(sub_830966C0) {
   }
   // Diagnostics (2026-11-25): each distinct (stage, first, count), to see which registers the GPU
   // loads from memory.
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+  if (!rex::diagnostics::IsEnabled(rex::diagnostics::Category::kGuestHooks)) return;
+#endif
   static std::mutex seen_mutex;
   static std::set<uint32_t> seen;
   std::lock_guard seen_lock(seen_mutex);
@@ -4897,7 +4981,9 @@ PPC_FUNC(XD3D_DrawVertices) {
   }
 
   const uint32_t device = ctx.r3.u32;
+#if !defined(__ANDROID__) || XPORT_TITLE_ID != 0x4D530919 || !XPORT_RELEASE
   g_title_draw_calls.fetch_add(1, std::memory_order_relaxed);
+#endif
 #if XPORT_TITLE_ID == 0x4D5308AB && defined(XD3D_BindVertexShader)
   // The engine's GPU memory copy (texture pool defragmentation): done on guest memory, no draw.
   {
@@ -5416,7 +5502,9 @@ PPC_FUNC(XD3D_DrawIndexedVertices) {
   }
 
   const uint32_t device = ctx.r3.u32;
+#if !defined(__ANDROID__) || XPORT_TITLE_ID != 0x4D530919 || !XPORT_RELEASE
   g_title_draw_calls.fetch_add(1, std::memory_order_relaxed);
+#endif
   DrawIndexedPrimitiveCommand command{};
   command.device = device;
   command.primitive_type = ctx.r4.u32;
@@ -5620,6 +5708,7 @@ enum TitleThrottleReader : size_t {
 };
 std::array<std::atomic<uint32_t>, kTitleThrottleReaders> g_title_throttle_reads{};
 
+#if !defined(__ANDROID__) || !XPORT_RELEASE
 #define XPORT_H4_THROTTLE_READER(fn, index)                                  \
   PPC_FUNC_IMPL(__imp__##fn);                                                \
   PPC_FUNC(fn) {                                                             \
@@ -5640,6 +5729,7 @@ XPORT_H4_THROTTLE_READER(sub_82618310, kReadFloating3)
 XPORT_H4_THROTTLE_READER(sub_822460A8, kReadFlagsPass)
 #undef XPORT_H4_THROTTLE_READER
 
+#endif
 struct TitleThrottleField {
   uint32_t offset;
   double value;  // < 0: the game's
@@ -5733,7 +5823,9 @@ PPC_FUNC_IMPL(__imp__sub_821F5D48);
 // sees them (before, they waited for the next Swap).
 PPC_FUNC(sub_821F5D48) {
   __imp__sub_821F5D48(ctx, base);
+#if !defined(__ANDROID__) || !XPORT_RELEASE
   g_title_throttle_reads[kReadRowCopy].fetch_add(1, std::memory_order_relaxed);
+#endif
   std::array<TitleThrottleField, kTitleThrottleFields> fields;
   uint32_t flags_or = 0;
   const bool any = ReadTitleThrottleCvars(fields, flags_or);
@@ -5774,6 +5866,7 @@ void ApplyTitleThrottles(uint8_t* base) {
     }
   }
 
+#if !defined(__ANDROID__) || !XPORT_RELEASE
   // xport-throttles every 10 s: the values in use and the draws per frame.
   static uint64_t frames = 0;
   static auto last = std::chrono::steady_clock::now();
@@ -5807,6 +5900,7 @@ void ApplyTitleThrottles(uint8_t* base) {
       reads[kReadRowCopy]);
   LogTitleQueryStats();
   frames = 0;
+#endif
 }
 #endif
 

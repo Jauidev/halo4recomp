@@ -154,6 +154,9 @@ class VulkanDevice {
     // (ETC2/EAC, ASTC 4x4); a device must enable them to use those formats.
     bool textureCompressionETC2 = false;
     bool textureCompressionASTC_LDR = false;
+    // Xcompiler (2026-12-09): BC1-BC7, sampled natively by Adreno (Qualcomm's driver and Turnip)
+    // and Xclipse (Samsung's driver and RADV): DXT1-5 as BC1-3, and DXN / DXT5A as BC5 / BC4.
+    bool textureCompressionBC = false;
 
     // Vulkan 1.2 features used by Liberty's precompiled native shader cache.
     bool runtimeDescriptorArray = false;
@@ -265,6 +268,10 @@ class VulkanDevice {
     bool ext_1_3_KHR_maintenance4 = false;  // #414
     // Has optional features not implied by this being true.
     bool ext_1_3_KHR_dynamic_rendering = false;  // #55
+    // Xcompiler (2026-12-09): VK_ATTACHMENT_STORE_OP_NONE usable: Vulkan 1.3, or before it
+    // VK_KHR_load_store_op_none, VK_EXT_load_store_op_none or VK_QCOM_render_pass_store_ops
+    // (Adreno drivers; all four name the same value).
+    bool store_op_none = false;
   };
 
   const Extensions& extensions() const { return extensions_; }
@@ -298,7 +305,7 @@ class VulkanDevice {
   const Functions& functions() const { return functions_; }
 
   // vkWaitForFences until the fences signal or the device fails, a second at
-  // a time: an Adreno 830 driver (Snapdragon 8 Elite) returns VK_TIMEOUT at
+  // a time: an Adreno 830 driver (Snapdragon) returns VK_TIMEOUT at
   // once for a UINT64_MAX timeout (found by pinyon-shift), which callers took
   // for a failure.
   VkResult WaitForFences(uint32_t fence_count, const VkFence* fences, VkBool32 wait_all) const {

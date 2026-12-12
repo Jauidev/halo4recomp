@@ -1632,8 +1632,11 @@ class NativeGraphicsSystem final : public system::IGraphicsSystem {
   // The vertex module of a pipeline whose fragment stage reads the input locations keep_mask
   // (0: no fragment stage, or one reading nothing): a copy without the other outputs
   // (xnative_strip_unread_vertex_outputs), else the full module.
+  // Xcompiler (Halo 4, 2026-12-10): pixel_hash, the fragment stage's title shader (0: none): the
+  // interpolators it declares and its vertex shader does not are linked by register
+  // (RelinkInterpolatorsByRegister), in the same copy.
   VkShaderModule StrippedVertexModule(const NativeShader& shader, bool override_variant,
-                                      uint64_t keep_mask,
+                                      uint64_t keep_mask, uint64_t pixel_hash,
                                       const ui::vulkan::VulkanDevice* vulkan_device);
   // Xcompiler (Halo 4, 2026-11-29): a pixel shader's variant module, slot 0-3 early fragment
   // tests and 4-7 colorless (NativeShader::lazy_variant_spirv): whether the pipeline key may
@@ -2341,6 +2344,9 @@ class NativeGraphicsSystem final : public system::IGraphicsSystem {
   // capture (dirty and forgotten) so they become ETC2 with this frame's budget.
   bool TakeTranscodeBudget(uint64_t blocks);
   void PromoteProvisionalTextures();
+  // xnative_transcode_budget_auto (2026-12-12): a fixed or GPU-following budget is in use.
+  bool TranscodeBudgetActive() const;
+  void UpdateAutoTranscodeBudget();
   DirtyDeltaScratch producer_dirty_scratch_;  // command_capture_mutex_
   // Vertex-shader textures: the frame each was last re-read and the generation
   // it produced. command_capture_mutex_
@@ -2475,6 +2481,12 @@ class NativeGraphicsSystem final : public system::IGraphicsSystem {
   std::unordered_set<uint32_t> provisional_texture_handles_;
   uint32_t provisional_promotion_frame_ = UINT32_MAX;  // the producer only
   uint64_t provisional_decodes_ = 0, provisional_promotions_ = 0, provisional_retries_ = 0;
+  // xnative_transcode_budget_auto (texture_resource_mutex_): the budget in blocks, the smoothed GPU
+  // frame time, whether it is over 90% of the frame target, and the provisional decodes' bytes.
+  uint64_t transcode_auto_budget_ = 16384;
+  uint64_t transcode_gpu_ema_ns_ = 0;
+  bool transcode_gpu_pressure_ = false;
+  uint64_t provisional_bytes_ = 0;
   // DXT1 textures ASTC could not hold (t_dxt1_etc2_fallback), logged every 10 s (xport-astc).
   std::atomic<uint64_t> dxt1_etc2_fallbacks_{0};
   // xport-preload (2026-11-29): when the game last finished writing each texture (its unlock),

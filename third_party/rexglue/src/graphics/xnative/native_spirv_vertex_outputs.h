@@ -13,6 +13,7 @@
 // into Private ones, like StripSpirvColorOutputs does for colors (native_spirv_colorless.h): the
 // computation feeding them then feeds nothing and the driver drops it. Builtins (position, point
 // size, clip distances) and outputs without a location are never touched.
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -189,6 +190,48 @@ inline std::optional<std::vector<uint32_t>> StripSpirvUnreadVertexOutputs(
     i += count;
   }
   return out;
+}
+
+// Xcompiler (Halo 4, 2026-12-10): moves the non-builtin Output variables at locations 0-23 (the
+// interpolators) to to[location], a permutation of 0-23, for the interpolators linked by register
+// (RelinkInterpolatorsByRegister in graphics_system.cpp). False, and `spirv` untouched, if `to`
+// is no permutation or an output carries a Component decoration (several variables would share a
+// location).
+inline bool RemapSpirvOutputLocations(std::vector<uint32_t>& spirv,
+                                      const std::array<uint8_t, 24>& to) {
+  constexpr uint16_t kOpVariable = 59, kOpDecorate = 71;
+  constexpr uint32_t kOutput = 3, kDecorationLocation = 30, kDecorationComponent = 31;
+  if (spirv.size() < 5 || spirv[0] != 0x07230203u) return false;
+  uint32_t seen = 0;
+  for (const uint8_t location : to) {
+    if (location >= 24 || (seen >> location) & 1u) return false;
+    seen |= 1u << location;
+  }
+  std::unordered_set<uint32_t> outputs;
+  std::unordered_set<uint32_t> with_component;
+  for (size_t i = 5; i < spirv.size();) {
+    const uint32_t count = spirv[i] >> 16;
+    const uint16_t op = uint16_t(spirv[i] & 0xFFFF);
+    if (!count || i + count > spirv.size()) return false;
+    const uint32_t* w = spirv.data() + i;
+    if (op == kOpVariable && count >= 4 && w[3] == kOutput) outputs.insert(w[2]);
+    if (op == kOpDecorate && count >= 4 && w[2] == kDecorationComponent) with_component.insert(w[1]);
+    i += count;
+  }
+  std::vector<size_t> operands;  // indices of the location operands to rewrite
+  for (size_t i = 5; i < spirv.size();) {
+    const uint32_t count = spirv[i] >> 16;
+    const uint16_t op = uint16_t(spirv[i] & 0xFFFF);
+    const uint32_t* w = spirv.data() + i;
+    if (op == kOpDecorate && count >= 4 && w[2] == kDecorationLocation && outputs.count(w[1]) &&
+        w[3] < 24) {
+      if (with_component.count(w[1])) return false;
+      operands.push_back(i + 3);
+    }
+    i += count;
+  }
+  for (const size_t operand : operands) spirv[operand] = to[spirv[operand]];
+  return true;
 }
 
 }  // namespace rex::graphics::xnative

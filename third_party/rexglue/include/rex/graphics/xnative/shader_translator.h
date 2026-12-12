@@ -67,6 +67,22 @@ struct ShaderFetchFilters {
   std::array<uint16_t, 32> filters{};
 };
 bool FindShaderFetchFilters(uint64_t hash, ShaderFetchFilters& filters);
+
+// Xcompiler (Halo 4, 2026-12-10): a shader's interpolator declarations, from its container, as
+// XenosRecomp's interpolator locations (INTERPOLATORS in shader_recompiler.cpp; 0xFF: a usage
+// with none). Vertex shader: location[i] holds what export register i writes. Pixel shader:
+// interpolator i reads location[i] into register reg[i]. XenosRecomp links the two stages by
+// these semantics; the console's interpolators go by register (VS export r -> PS register r),
+// which matters when a pixel shader declares a semantic its vertex shader does not: Halo 4's
+// screen distortion pass (vs D8D00C7E98E9D81B writes TEXCOORD0, ps 354A3039BC256EAE reads
+// TEXCOORD1) got zeros, sampled one texel of the scene copy and turned the world one flat colour.
+// Read by PrepareRuntimeShader/QueueRuntimeShader, stock-cache shaders included.
+struct ShaderInterpolators {
+  uint32_t count = 0;
+  std::array<uint8_t, 16> location{};
+  std::array<uint8_t, 16> reg{};
+};
+bool FindShaderInterpolators(uint64_t hash, ShaderInterpolators& interpolators);
 #endif
 
 #if (XPORT_TITLE_ID == 0x4D5308AB || (XPORT_TITLE_ID == 0x4D5307E6 || XPORT_TITLE_ID == 0x4D530919))
@@ -97,5 +113,10 @@ bool TranslateShaderToDisk(uint64_t hash, const uint8_t* container, uint32_t siz
 // The disk cache already has this shader for the current translator, target and key.
 bool ShaderOnDiskIsCurrent(uint64_t hash, bool pixel);
 #endif
+
+// Xcompiler (Halo 4, 2026-12-10): a stock cache shader compiled with an older
+// xenos_shader_common.h than the one it needs (the game's data/shader/stale_stock_shaders.inc):
+// it is translated at run time from the game's microcode instead of taken from the stock cache.
+bool StaleStockShader(uint64_t hash);
 
 }  // namespace rex::graphics::xnative

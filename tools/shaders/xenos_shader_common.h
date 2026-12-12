@@ -711,6 +711,11 @@ uint3 getTexture3DDimensions(Texture3D<float4> texture)
 // ripples. These read the texture's own view instead.
 #define XENOS_SAMPLER_PLAIN_2D 0x10000000u
 #define XENOS_SAMPLER_VOLUME 0x20000000u
+// Xcompiler (Halo 4, 2026-12-10): bit 30, a stacked texture whose slices are point-filtered (the fetch
+// constant's vol_mag/vol_min filters): one slice, floor(z * slices + offset), never a blend. Halo 4's
+// far rocks read their per-vertex light (5 slices) at z = 0 with offset 2: the blend gave half of
+// slice 1 and the rocks burnt white.
+#define XENOS_SAMPLER_POINT_SLICES 0x40000000u
 
 float4 xenosGammaFetch(uint samplerDescriptorIndex, float4 value)
 {
@@ -803,10 +808,11 @@ float4 tfetch2DArray(uint resourceDescriptorIndex, uint samplerDescriptorIndex, 
     // XenosRecomp adds no rounding nudge in Z) has weight 0 and does not read the next slice, which
     // lerp would multiply by 0: one texture read instead of two, the same value. The first read
     // stays outside the branch, so its implicit LOD keeps the quad's derivatives.
-    const float layer = texCoord.z * layers + offset.z - 0.5;
+    const bool pointSlices = (samplerDescriptorIndex & XENOS_SAMPLER_POINT_SLICES) != 0u;
+    const float layer = texCoord.z * layers + offset.z - (pointSlices ? 0.0 : 0.5);
     const float firstLayer = clamp(floor(layer), 0.0, layers - 1.0);
     const float nextLayer = min(firstLayer + 1.0, layers - 1.0);
-    const float weight = saturate(layer - firstLayer);
+    const float weight = pointSlices ? 0.0 : saturate(layer - firstLayer);
     const float2 layerCoord = texCoord.xy + offset.xy * textureInfo.xy;
     SamplerState layerSampler = XC_SAMPLER(resourceDescriptorIndex, samplerDescriptorIndex);
     float4 value = texture.SampleBias(layerSampler, float3(layerCoord, firstLayer), lodBias);
@@ -817,10 +823,11 @@ float4 tfetch2DArray(uint resourceDescriptorIndex, uint samplerDescriptorIndex, 
     // As in pixel shaders (Halo 3's water reads its animated wave slices here). Before, the host
     // rounded the array coordinate to the nearest even layer and ignored the Z offset.
     // The next slice only when it has weight, as in pixel shaders.
-    const float layer = texCoord.z * layers + offset.z - 0.5;
+    const bool pointSlices = (samplerDescriptorIndex & XENOS_SAMPLER_POINT_SLICES) != 0u;
+    const float layer = texCoord.z * layers + offset.z - (pointSlices ? 0.0 : 0.5);
     const float firstLayer = clamp(floor(layer), 0.0, layers - 1.0);
     const float nextLayer = min(firstLayer + 1.0, layers - 1.0);
-    const float weight = saturate(layer - firstLayer);
+    const float weight = pointSlices ? 0.0 : saturate(layer - firstLayer);
     const float2 layerCoord = texCoord.xy + offset.xy * textureInfo.xy;
     SamplerState layerSampler = XC_SAMPLER(resourceDescriptorIndex, samplerDescriptorIndex);
     float4 value = texture.SampleLevel(layerSampler, float3(layerCoord, firstLayer), 0.0 + lodBias);
@@ -960,10 +967,11 @@ float4 tfetch2DArrayLod(uint resourceDescriptorIndex, uint samplerDescriptorInde
     // A stacked texture's layer count, the null image's 1 for any other.
     const float layers = textureInfo.w;
     // The next slice only when it has weight (see tfetch2DArray).
-    const float layer = texCoord.z * layers + offset.z - 0.5;
+    const bool pointSlices = (samplerDescriptorIndex & XENOS_SAMPLER_POINT_SLICES) != 0u;
+    const float layer = texCoord.z * layers + offset.z - (pointSlices ? 0.0 : 0.5);
     const float firstLayer = clamp(floor(layer), 0.0, layers - 1.0);
     const float nextLayer = min(firstLayer + 1.0, layers - 1.0);
-    const float weight = saturate(layer - firstLayer);
+    const float weight = pointSlices ? 0.0 : saturate(layer - firstLayer);
     const float2 layerCoord = texCoord.xy + offset.xy * textureInfo.xy;
     SamplerState layerSampler = XC_SAMPLER(resourceDescriptorIndex, samplerDescriptorIndex);
     float4 value = texture.SampleLevel(layerSampler, float3(layerCoord, firstLayer), lod);

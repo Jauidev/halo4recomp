@@ -66,7 +66,11 @@ class NativePipelineCompiler {
       if (!demanded || queue_.empty()) {
         return false;
       }
-      // Drop only an unstarted speculative recipe to admit an exact first use.
+      // Urgent jobs form the prefix, including recipes promoted by TakeFor.
+      // A full queue of exact requests must make progress across frames.
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+      if (jobs_.at(queue_.back())->urgent) return false;
+#endif
       jobs_.erase(queue_.back());
       queue_.pop_back();
     }
@@ -75,7 +79,12 @@ class NativePipelineCompiler {
     job->urgent = demanded;  // rend74: a draw waits for it
     jobs_.emplace(key, job);
     if (demanded) {
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+      queue_.insert(queue_.begin() + urgent_count_, key);
+      ++urgent_count_;
+#else
       queue_.push_front(key);
+#endif
     } else {
       queue_.push_back(key);
     }
@@ -93,13 +102,7 @@ class NativePipelineCompiler {
     }
     const auto job = found->second;
     if (wait && !job->result) {
-      const auto queued = std::find(queue_.begin(), queue_.end(), key);
-      if (queued != queue_.end() && queued != queue_.begin()) {
-        queue_.erase(queued);
-        queue_.push_front(key);
-      }
-      MakeUrgent(*job, lock);
-      changed_.notify_all();
+      Promote(key, *job, lock);
       changed_.wait(lock, [&] { return job->result.has_value() || stopping_; });
     }
     if (!job->result) {
@@ -120,13 +123,7 @@ class NativePipelineCompiler {
     }
     const auto job = found->second;
     if (!job->result) {
-      const auto queued = std::find(queue_.begin(), queue_.end(), key);
-      if (queued != queue_.end() && queued != queue_.begin()) {
-        queue_.erase(queued);
-        queue_.push_front(key);
-      }
-      MakeUrgent(*job, lock);
-      changed_.notify_all();
+      Promote(key, *job, lock);
       if (timeout.count() > 0) {
         changed_.wait_for(lock, timeout, [&] { return job->result.has_value() || stopping_; });
       }
@@ -142,6 +139,10 @@ class NativePipelineCompiler {
   std::vector<std::pair<Key, Result>> TakeCompleted() {
     std::lock_guard lock(mutex_);
     std::vector<std::pair<Key, Result>> completed;
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+    // On a miss the recorder may call this repeatedly before a worker finishes.
+    if (!std::exchange(results_changed_, false)) return completed;
+#endif
     for (auto it = jobs_.begin(); it != jobs_.end();) {
       if (it->second->result) {
         completed.emplace_back(it->first, std::move(*it->second->result));
@@ -183,6 +184,27 @@ class NativePipelineCompiler {
     bool urgent = false;          // rend74: a draw waits for it (under mutex_)
     size_t worker = kNoWorker;    // rend74: the worker compiling it (under mutex_)
   };
+  void Promote(const Key& key, Job& job, std::unique_lock<std::mutex>& lock) {
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+    if (job.urgent) return;
+    if (job.worker == kNoWorker) {
+      const auto first = queue_.begin() + urgent_count_;
+      const auto queued = std::find(first, queue_.end(), key);
+      if (queued != queue_.end()) {
+        std::rotate(first, queued, queued + 1);
+        ++urgent_count_;
+      }
+    }
+#else
+    const auto queued = std::find(queue_.begin(), queue_.end(), key);
+    if (queued != queue_.end() && queued != queue_.begin()) {
+      queue_.erase(queued);
+      queue_.push_front(key);
+    }
+#endif
+    MakeUrgent(job, lock);
+    changed_.notify_all();
+  }
   // rend74: a worker's burst state. `want` is what it should be (under mutex_), `applied` what the
   // last burst_ call set (under burst_mutex_).
   struct WorkerState {
@@ -241,6 +263,9 @@ class NativePipelineCompiler {
       const Key key = queue_.front();
       queue_.pop_front();
       const auto job = jobs_.at(key);
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+      if (job->urgent) --urgent_count_;
+#endif
       job->worker = index;
       ++active_;
       lock.unlock();
@@ -253,6 +278,9 @@ class NativePipelineCompiler {
       }
       lock.lock();
       job->result = std::move(result);
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+      results_changed_ = true;
+#endif
       job->compile = {};
       job->worker = kNoWorker;
       --active_;
@@ -281,6 +309,10 @@ class NativePipelineCompiler {
   std::condition_variable changed_;
   bool stopping_ = false;
   size_t active_ = 0;
+#if defined(__ANDROID__) && XPORT_TITLE_ID == 0x4D530919
+  size_t urgent_count_ = 0;
+  bool results_changed_ = false;
+#endif
   std::deque<Key> queue_;
   std::unordered_map<Key, std::shared_ptr<Job>, Hash> jobs_;
   std::vector<std::thread> threads_;

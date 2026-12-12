@@ -919,8 +919,13 @@ inline void Stream::ConsumerMain() {
       --naps_left;
       const uint32_t nap = nap_us_.load(std::memory_order_relaxed);
       if (nap) {
+#ifdef _WIN32
+        // No microsecond sleep on Windows (sleep_for rounds up to the ~1 ms timer): a yield is the nap.
+        std::this_thread::yield();
+#else
         timespec duration{0, long(nap) * 1000L};
         nanosleep(&duration, nullptr);
+#endif
         naps_.fetch_add(1, std::memory_order_relaxed);
         continue;
       }

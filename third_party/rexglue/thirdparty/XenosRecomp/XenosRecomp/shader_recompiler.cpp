@@ -797,6 +797,14 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
         size_t componentCount;
     };
 
+    // Xcompiler (Halo 4, 2026-12-11): the vector and scalar operations of one ALU instruction read
+    // their sources before either writes, but this HLSL writes the vector result first. A scalar
+    // operation that reads the register the vector one writes reads it from xcCoissue, a copy taken
+    // before the vector write (set below). Halo 4's ps F994DD83996218FA: "r4.w = dot(...)" with
+    // "ps = max(r4.w, r4.w)" in the same instruction meant TEXCOORD7.w (the rock LOD's per-vertex
+    // shadow term) and read the squared camera distance instead: the far rocks burnt white.
+    size_t coissueRegister = SIZE_MAX;
+
     auto op = [&](size_t operand)
         {
             size_t reg = 0;
@@ -868,6 +876,9 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
                 regFormatted = fmt::format("r{}", reg);
                 if (!isPixelShader && reg == 0 && !vertexIndexWritten)
                     vertexIndexRead = true;
+                if ((operand == SCALAR_0 || operand == SCALAR_1 || operand == SCALAR_CONSTANT_1) &&
+                    reg == coissueRegister)
+                    regFormatted = "xcCoissue";
             }
             else
             {
@@ -1137,6 +1148,36 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
     uint32_t vectorWriteMask = instr.vectorWriteMask;
     if (instr.exportData)
         vectorWriteMask &= ~instr.scalarWriteMask;
+
+    // Xcompiler: the scalar operation's temporary register, when it is the one the vector
+    // operation writes, is copied first (see coissueRegister).
+    if (vectorWriteMask != 0 && exportRegister.empty() && !instr.vectorDestRelative &&
+        instr.scalarOpcode != AluScalarOpcode::RetainPrev)
+    {
+        size_t scalarRegister = SIZE_MAX;
+        switch (instr.scalarOpcode)
+        {
+        case AluScalarOpcode::Mulsc0:
+        case AluScalarOpcode::Mulsc1:
+        case AluScalarOpcode::Addsc0:
+        case AluScalarOpcode::Addsc1:
+        case AluScalarOpcode::Subsc0:
+        case AluScalarOpcode::Subsc1:
+            // SCALAR_CONSTANT_1, a temporary register.
+            scalarRegister = (uint32_t(instr.scalarOpcode) & 1) | (instr.src3Select << 1) | (instr.src3Swizzle & 0x3C);
+            break;
+        default:
+            if (instr.src3Select)
+                scalarRegister = instr.src3Register & 0x3F;
+            break;
+        }
+        if (scalarRegister == instr.vectorDest)
+        {
+            indent();
+            println("xcCoissue = r{};", instr.vectorDest);
+            coissueRegister = scalarRegister;
+        }
+    }
 
     if (vectorWriteMask != 0)
     {
@@ -2913,6 +2954,8 @@ void XcTessellatedPatchInputs(uint vertexId, inout float4 r0, inout float4 r1)
     out += "\tint aL = 0;\n";
     out += "\tbool p0 = false;\n";
     out += "\tfloat ps = 0.0;\n";
+    // Xcompiler: a scalar source the same instruction's vector operation overwrites (coissueRegister).
+    out += "\tfloat4 xcCoissue = 0.0;\n";
     // Xcompiler: the setTexLOD register (see recompile(TextureFetchInstruction)).
     out += "\tfloat xcTexLod = 0.0;\n";
     // Xcompiler (Halo 4): the last full vertex fetch's index, for its mini fetches (see

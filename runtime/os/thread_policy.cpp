@@ -78,9 +78,11 @@ namespace
         LittleUrgent,   // (layout E) small threads the frame waits for: little cores, above the rest there
         CaptureUrgent,  // (layout F, Halo 4) XpCapture: the big cores at the recorder's priority
         Big,    // big cores except the fastest and the render core
+        Loader, // (Halo 4) ASYNC_0, the map and streaming loader: every big core, at Big's priority
         Little, // little/efficiency cores (Cortex-A510)
         Other,  // any core except the fastest
         System, // Android's audio callback thread: every big core, at the priority Android gave it
+        Shader, // (Halo 4) shader translation, prep and pipeline compiles: every big core, nice 0
     };
 
     // Runtime threads that do heavy per-frame work. Matched as substrings of the names.
@@ -192,7 +194,14 @@ namespace
         // with the render worker below it (0.2 + 0.5 of a core), the layout C was made for.
         if (name == "MAIN_THREAD" && layout != 'A')
             return Role::Main;
-        if (name == "MAIN_THREAD" || name == "ASYNC_0")
+        // Xcompiler (Halo 4, 2026-12-09, "el cargar mapa que se use en un hilo rapido"): ASYNC_0
+        // loads the map and streams the textures and geometry of the area ahead. As Role::Big it
+        // was held to cores 4-5, ~150 % busy (POCO, 10 s: recorder 36 %, capture 30 %, sound 29 %,
+        // render worker 25 %, job0/1 26 %) while core 6 ran at ~44 %: each load waited in their
+        // run queue. Role::Loader: every big core, at the big threads' priority.
+        if (name == "ASYNC_0")
+            return Role::Loader;
+        if (name == "MAIN_THREAD")
             return Role::Big;
         if (name == "AK::EventManager")
             return Role::Audio;
@@ -246,6 +255,20 @@ namespace
         // core". Measured 2026-12-07 (rend70, the main menu appearing): the render worker waited
         // 75 ms for them to prepare the menu's 31 pixel shaders. As the game's task workers: any
         // big core, at nice 5, below every thread the frame needs.
+#if XPORT_TITLE_ID == 0x4D530919
+        // Xcompiler (Halo 4, 2026-12-11): every thread that makes shaders ready, on the big cores
+        // at nice 0 (Role::Shader): the background translation (shader_translator.cpp), the
+        // shader prep threads, the pipeline compile workers (graphics_system.cpp, XpPipeCompile and
+        // its burst name) and the Mali driver's compiler. On the little cores ("ShaderXlate" and
+        // "Compile" in s_littleThreads) one shader took ~6.5 s (up to 14 s) on the POCO,
+        // and a new translator version left the world black for minutes: draws wait for their
+        // shader. The user asked for more priority for them ("más prioridad a shaders"): nice 0,
+        // still below the frame's threads (-6 to -12). Halo 3's frame drops came from nice -6 on
+        // the recorder's cores.
+        if (name.rfind("XpShaderPrep", 0) == 0 || name == "XpShaderXlate" ||
+            name == "XpPipeCompile" || name == "XpPipeBurst" || name == "mali-compiler")
+            return Role::Shader;
+#endif
         if (name.rfind("XpShaderPrep", 0) == 0)
             return Role::Worker;
         // Xcompiler (Halo 4, rend73): a pipeline compile worker in a burst (graphics_system.cpp
@@ -305,8 +328,10 @@ namespace
         case Role::LittleUrgent: return "little cores, above the other threads there";
         case Role::CaptureUrgent: return "big cores, at the recorder's priority";
         case Role::Big: return "big cores";
+        case Role::Loader: return "every big core, at the big threads' priority";
         case Role::Little: return "little cores (Cortex-A510)";
         case Role::System: return "every big core, at Android's audio priority";
+        case Role::Shader: return "every big core, shader work at nice 0";
         default: return "any core but the fastest";
         }
     }
@@ -437,9 +462,37 @@ namespace
         return s_layout;
     }
 
+    // Xcompiler (Halo 4, 2026-12-11, the user: "pon los núcleos lentos en los rápidos, los lentos no
+    // ayudan mucho"): nothing goes to the little cores (Cortex-A510) any more. The roles that went
+    // there (Little: background workers, the texture cache, pipeline compiles, the Mali driver's
+    // threads; LittleUrgent: xport-vblank and xport-gpu; Other in layouts E and F) take every big
+    // core, each at its own priority (Little nice 4, below the frame's threads at -6 to -12).
+    // XPORT_LITTLE_CORES=1 (adb shell am start ... --es env "XPORT_LITTLE_CORES=1") restores them.
+    bool NoLittleCores()
+    {
+#if XPORT_TITLE_ID == 0x4D530919
+        static const bool none = []
+        {
+            const char* setting = getenv("XPORT_LITTLE_CORES");
+            const bool result = !(setting && setting[0] == '1');
+            LOGFN("affinity: little cores {}", result ? "unused: their threads take the big cores"
+                                                      : "used (XPORT_LITTLE_CORES=1)");
+            return result;
+        }();
+        return none;
+#else
+        return false;
+#endif
+    }
+
     const cpu_set_t* MaskFor(Role role)
     {
         const Layout& layout = GetLayout();
+        if (NoLittleCores() && CPU_COUNT(&layout.allBig) > 0 &&
+            (role == Role::Little || role == Role::LittleUrgent ||
+             (role == Role::Other && (g_layoutMode.load(std::memory_order_relaxed) == 'E' ||
+                                      g_layoutMode.load(std::memory_order_relaxed) == 'F'))))
+            return &layout.allBig;
         switch (role)
         {
         case Role::Main:
@@ -454,7 +507,9 @@ namespace
             const char mode = g_layoutMode.load(std::memory_order_relaxed);
             return mode == 'E' || mode == 'F' ? &layout.little : &layout.others;
         }
-        case Role::Worker: return &layout.allBig;
+        case Role::Worker:
+        case Role::Shader:
+        case Role::Loader: return &layout.allBig;
         // The sound stays on the big cores in layout E too: on the little cores (rend39,
         // 2026-11-29) it came out wrong at once, the mixer at nice -12 above everything there.
         // Xcompiler (Halo 4, 2026-12-08, for the community's phones): with two big cores (the
@@ -490,8 +545,10 @@ namespace
         case Role::LittleUrgent: prio = -4; break; // above XpRetirer (4) and the Java threads (0)
         case Role::CaptureUrgent: prio = -10; break; // the recorder's (layout F)
         case Role::Big: prio = -6; break;
+        case Role::Loader: prio = -6; break;
         case Role::Other: prio = 0; break;
         case Role::Little: prio = 4; break;
+        case Role::Shader: prio = 0; break;
         case Role::System: return; // Android's priority stays
         }
         setpriority(PRIO_PROCESS, tid, prio);
@@ -504,8 +561,8 @@ namespace
             // Android's priority stays. Only the mask is set: a thread starts with its creator's,
             // and the stream is opened from pinned threads (the main thread, the sound thread when
             // it reopens it), so the callback thread would share their cores. Every big core, the
-            // prime one included, never the little ones (2026-12-08: rend80-81 gave it every core,
-            // the little ones too).
+            // prime one included, never the little ones (the user, 2026-12-08: "has puesto el hilo
+            // de audio en lentos?": rend80-81 gave it every core, 0-3 too).
             const Layout& layout = GetLayout();
             if (layout.enabled && CPU_COUNT(&layout.allBig) > 0)
                 sched_setaffinity(tid, sizeof(cpu_set_t), &layout.allBig);
@@ -877,7 +934,9 @@ namespace
     {
         return role == Role::Render || role == Role::Worker || role == Role::Recorder || role == Role::Audio ||
             role == Role::PrimeShared || role == Role::RecorderPrime || role == Role::RecorderDriver ||
-            role == Role::LittleUrgent || role == Role::CaptureUrgent || role == Role::System;
+            role == Role::LittleUrgent || role == Role::CaptureUrgent || role == Role::System ||
+            role == Role::Loader ||  // (Halo 4) ASYNC_0, whether loading or idle
+            role == Role::Shader;    // (Halo 4) shader work, whether busy or idle
     }
 
     // Test switch next to affinity_mode: files/adpf_mode starting with 'A' opens the performance

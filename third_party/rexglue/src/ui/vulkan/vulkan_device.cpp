@@ -28,6 +28,7 @@
 #include <rex/platform.h>
 #include <rex/string.h>
 #include <rex/ui/vulkan/device.h>
+#include <rex/ui/vulkan/instance.h>
 #include <rex/ui/vulkan/native_queue_policy.h>
 
 
@@ -502,6 +503,15 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     XE_UI_VULKAN_LOCAL_EXTENSION(KHR_pipeline_executable_properties)
   }
 #endif
+  // Xcompiler (2026-12-09): STORE_OP_NONE before Vulkan 1.3 (Extensions::store_op_none).
+  bool ext_KHR_load_store_op_none = false;
+  bool ext_EXT_load_store_op_none = false;
+  bool ext_QCOM_render_pass_store_ops = false;
+  if (properties.apiVersion < VK_MAKE_API_VERSION(0, 1, 3, 0)) {
+    XE_UI_VULKAN_LOCAL_EXTENSION(KHR_load_store_op_none)
+    XE_UI_VULKAN_LOCAL_EXTENSION(EXT_load_store_op_none)
+    XE_UI_VULKAN_LOCAL_EXTENSION(QCOM_render_pass_store_ops)
+  }
   // GPU breadcrumbs for hang diagnosis (xnative_gpu_breadcrumbs).
   XE_UI_VULKAN_STRUCT_EXTENSION(AMD_buffer_marker)
   if (with_swapchain) {
@@ -613,6 +623,15 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     REXLOG_WARN("Vulkan device '{}' doesn't support swapchains", properties.deviceName);
     return nullptr;
   }
+  device->extensions_.store_op_none = properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0) ||
+                                      ext_KHR_load_store_op_none || ext_EXT_load_store_op_none ||
+                                      ext_QCOM_render_pass_store_ops;
+  REXLOG_INFO("Vulkan device '{}': STORE_OP_NONE {}", properties.deviceName,
+              properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0) ? "core (Vulkan 1.3)"
+              : ext_KHR_load_store_op_none     ? "VK_KHR_load_store_op_none"
+              : ext_EXT_load_store_op_none     ? "VK_EXT_load_store_op_none"
+              : ext_QCOM_render_pass_store_ops ? "VK_QCOM_render_pass_store_ops"
+                                               : "unavailable");
 
   VkDeviceCreateInfo device_create_info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
 
@@ -996,6 +1015,18 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                 properties_1_2_KHR_driver_properties.conformanceVersion.minor,
                 properties_1_2_KHR_driver_properties.conformanceVersion.subminor,
                 properties_1_2_KHR_driver_properties.conformanceVersion.patch);
+    // Xcompiler (2026-12-09; the check comes from resident-evil-2-android, MIT): adrenotools'
+    // hook loads the phone's own driver without a word when it cannot load the one asked for
+    // (a damaged or wrongly stripped Turnip, an unsupported Android). The log then said Turnip
+    // was in use while Qualcomm's or ARM's driver ran the game.
+    const VkDriverId driver_id = properties_1_2_KHR_driver_properties.driverID;
+    if (VulkanInstance::LastCreateUsedAlternativeLoader() &&
+        (driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY || driver_id == VK_DRIVER_ID_ARM_PROPRIETARY ||
+         driver_id == VK_DRIVER_ID_SAMSUNG_PROPRIETARY)) {
+      REXLOG_WARN("vk-driver: adrenotools fell back to the phone's own driver ({}) instead of the "
+                  "chosen one (Turnip, PanVK or RADV)",
+                  properties_1_2_KHR_driver_properties.driverName);
+    }
   }
 
   XE_UI_VULKAN_LIMIT(maxImageDimension2D)
@@ -1114,6 +1145,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     // Mali tolerated for ETC2; ASTC is taken only when its feature is on.
     XE_UI_VULKAN_FEATURE(textureCompressionETC2)
     XE_UI_VULKAN_FEATURE(textureCompressionASTC_LDR)
+    // Xcompiler (2026-12-09): the BC images (DXT1-5, and DXN / DXT5A as BC5 / BC4) were created
+    // without the feature enabled, which Turnip tolerated; Qualcomm's, Samsung's and RADV's
+    // drivers are entitled not to.
+    XE_UI_VULKAN_FEATURE(textureCompressionBC)
   }
 
   if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
